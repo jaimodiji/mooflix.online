@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">MOOFLIX</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_movies">Movies</string>
+    <string name="nav_series">Series</string>
+    <string name="nav_anime">Anime</string>
+    <string name="nav_sports">Sports</string>
+    <string name="nav_watchlist">My List</string>
+    <string name="search_hint">Search movies, TV series, anime...</string>
+    <string name="live_sports">Live Sports</string>
+    <string name="coming_soon">Coming Soon</string>
+</resources>

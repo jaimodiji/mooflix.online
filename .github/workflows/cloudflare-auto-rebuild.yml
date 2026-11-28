@@ -1,0 +1,21 @@
+name: Auto-Update MooFlix Sitemaps & Catalog on Cloudflare Pages
+
+on:
+  schedule:
+    # Runs automatically every 12 hours to refresh TMDB trending sitemaps & trigger Cloudflare Pages rebuild
+    - cron: '0 */12 * * *'
+  workflow_dispatch:
+
+jobs:
+  trigger-cloudflare-rebuild:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Cloudflare Pages Deploy Hook
+        if: ${{ secrets.CLOUDFLARE_DEPLOY_HOOK_URL != '' }}
+        run: |
+          curl -sS -X POST "${{ secrets.CLOUDFLARE_DEPLOY_HOOK_URL }}"
+          echo "Triggered MooFlix Cloudflare Pages automatic rebuild!"
+      - name: Reminder if deploy hook secret is not configured yet
+        if: ${{ secrets.CLOUDFLARE_DEPLOY_HOOK_URL == '' }}
+        run: |
+          echo "Optional: Add CLOUDFLARE_DEPLOY_HOOK_URL in GitHub Repo Secrets to auto-rebuild static sitemaps every 12 hours."

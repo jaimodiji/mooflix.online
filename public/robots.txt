@@ -1,0 +1,32 @@
+User-agent: *
+Allow: /
+Disallow: /api/player/
+Disallow: /api/clean-stream
+Disallow: /api/download-proxy
+
+# Google Search & Gemini AI Overview Crawlers
+User-agent: Googlebot
+Allow: /
+
+User-agent: Google-Extended
+Allow: /
+
+User-agent: Bingbot
+Allow: /
+
+User-agent: Applebot
+Allow: /
+
+# Canonical Sitemaps & Live Feeds (https://mooflix.online)
+Sitemap: https://mooflix.online/sitemap.xml
+Sitemap: https://mooflix.online/sitemap-index.xml
+Sitemap: https://mooflix.online/sitemap-live.xml
+Sitemap: https://mooflix.online/sitemap-pages.xml
+Sitemap: https://mooflix.online/sitemap-movies.xml
+Sitemap: https://mooflix.online/sitemap-series.xml
+Sitemap: https://mooflix.online/sitemap-blogs.xml
+Sitemap: https://mooflix.online/rss.xml
+Sitemap: https://mooflix.online/feed.xml
+Sitemap: https://mooflix.online/atom.xml
+
+# Crawlable HTML Sitemap: https://mooflix.online/sitemap
