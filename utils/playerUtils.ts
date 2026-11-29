@@ -117,7 +117,7 @@ export const getEmbedUrl = (
         return `https://rozgarlelo.modiplay.xyz/embed/tmdb/tv?id=${encodeURIComponent(tmdb)}&s=${safeSeason}&e=${safeEpisode}`;
       case '4':
         if (!tmdb) return '';
-        return `https://nxsha.space/embed/tv/${encodeURIComponent(tmdb)}/${safeSeason}/${safeEpisode}?disable_ad=true&disable_ads=true&ads=0&no_ads=1`;
+        return `https://nxsha.space/embed/tv/${encodeURIComponent(tmdb)}/${safeSeason}/${safeEpisode}?disable_dl_button=true&disable_app_ad=true&disable_app_ads=true&disable_ad=true&disable_ads=true&ads=0&no_ads=1&color=netflix&autoplay=true`;
       default:
         if (!tmdb) return '';
         return `https://vidout.pages.dev/tv/${encodeURIComponent(tmdb)}/S${safeSeason}/E${safeEpisode}`;
@@ -135,7 +135,7 @@ export const getEmbedUrl = (
         return `https://rozgarlelo.modiplay.xyz/embed/tmdb/movie?id=${encodeURIComponent(tmdb)}`;
       case '4':
         if (!tmdb) return '';
-        return `https://nxsha.space/embed/movie/${encodeURIComponent(tmdb)}?disable_ad=true&disable_ads=true&ads=0&no_ads=1`;
+        return `https://nxsha.space/embed/movie/${encodeURIComponent(tmdb)}?disable_dl_button=true&disable_app_ad=true&disable_app_ads=true&disable_ad=true&disable_ads=true&ads=0&no_ads=1&color=netflix&autoplay=true`;
       default:
         if (!tmdb) return '';
         return `https://vidout.pages.dev/movie/${encodeURIComponent(tmdb)}`;

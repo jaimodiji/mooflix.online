@@ -643,7 +643,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 display: 'block',
               }}
               sandbox={
-                currentServer === '1' || currentServer === '3'
+                currentServer === '1' || currentServer === '3' || currentServer === '4'
                   ? 'allow-scripts allow-same-origin allow-forms allow-presentation'
                   : undefined
               }
