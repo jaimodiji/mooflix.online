@@ -138,25 +138,23 @@
       }, true);
     })();
 
-    // Anti-Ad & Redirect Shield: Strictly block known ad domains and unwanted popups
+    // Anti-Redirect Shield: Block rogue third-party player hijacks while allowing Adsterra monetization
     (function initAntiRedirectShield() {
       var AD_PATTERNS = [
         'auctionr.org',
-        'heiressnicholasfitful.com',
-        'highperformanceformat.com',
-        'effectivecpmnetwork.com',
-        '61b794de77f1924867615eebe54bb93b',
         'quge5',
         'capitalhospitals',
         'optimserve',
-        'adsterra',
         'monetag',
         'alwingulla',
         'wpadmngr',
-        'aarems',
-        'bancadeltempoidea',
         'magsrv',
-        'ariososhands'
+        'ariososhands',
+        'ouijarapper',
+        'hai8g',
+        'galaksion',
+        'onclicka',
+        'acscdn'
       ];
 
       function isAdUrl(u) {
@@ -193,8 +191,8 @@
   <meta name="google-site-verification" content="WrmlaHvaWEywjA0yP9JHvnz_8EXLkWkSe9jYy1UbRt4" />
 
   <title>MooFlix — Watch Free Movies, TV Series & Live Sports in HD</title>
-  <meta name="description" content="Stream trending movies, web series, anime, and live sports on MooFlix in Ultra HD 4K with zero ads and automatic multi-server player failover.">
-  <meta name="keywords" content="mooflix, mooflix.online, mooflix official, mooflix movies, mooflix web series, mooflix live sports, ad free movies online, free movies hd, stream movies free, mooflix watch free">
+  <meta name="description" content="Stream trending movies, web series, anime, and live sports on MooFlix in Ultra HD 4K with fast multi-server player failover.">
+  <meta name="keywords" content="mooflix, mooflix.online, mooflix official, mooflix movies, mooflix web series, mooflix live sports, free movies online, free movies hd, stream movies free, mooflix watch free">
   
   <!-- Tier-1 Global SEO Geographic Targeting (USA, UK, Canada, Germany, Australia) -->
   <link rel="alternate" hreflang="en-US" href="https://mooflix.online/" />
@@ -239,7 +237,7 @@
   <meta property="og:site_name" content="MooFlix">
   <meta property="og:locale" content="en_US">
   <meta property="og:title" content="MooFlix — Watch Free Movies, TV Series & Live Sports in HD">
-  <meta property="og:description" content="Stream trending movies, web series, anime, and live sports on MooFlix in Ultra HD 4K with zero ads and automatic multi-server player failover.">
+  <meta property="og:description" content="Stream trending movies, web series, anime, and live sports on MooFlix in Ultra HD 4K with fast multi-server player failover.">
   <meta property="og:image" content="https://mooflix.online/icons/og-image.jpg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -247,7 +245,7 @@
   <!-- Twitter / X Cards -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="MooFlix — Watch Free Movies, TV Series & Live Sports in HD">
-  <meta name="twitter:description" content="Stream trending movies, web series, anime, and live sports on MooFlix in Ultra HD 4K with zero ads and automatic multi-server player failover.">
+  <meta name="twitter:description" content="Stream trending movies, web series, anime, and live sports on MooFlix in Ultra HD 4K with fast multi-server player failover.">
   <meta name="twitter:image" content="https://mooflix.online/icons/og-image.jpg">
 
   <!-- Google Search Console Schema.org JSON-LD Structured Data with FAQPage & Breadcrumb -->
@@ -379,7 +377,7 @@
             "name": "What is MooFlix (mooflix.online)?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "MooFlix (available at https://mooflix.online) is an ad-free online movie, web series, anime, and live sports streaming platform in Ultra HD 4K with automatic multi-server player failover."
+              "text": "MooFlix (available at https://mooflix.online) is an online movie, web series, anime, and live sports streaming platform in Ultra HD 4K with automatic multi-server player failover."
             }
           },
           {
@@ -387,15 +385,15 @@
             "name": "What is the official website for MooFlix?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "The official verified website of MooFlix is https://mooflix.online. Always look for the official mooflix.online domain for safe, ad-free, uninterrupted streaming."
+              "text": "The official verified website of MooFlix is https://mooflix.online. Always look for the official mooflix.online domain for safe, fast, uninterrupted streaming."
             }
           },
           {
             "@type": "Question",
-            "name": "Does MooFlix have popup ads or interrupted players?",
+            "name": "How does MooFlix keep streams working without broken links?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "No. MooFlix is 100% ad-free with smart automatic server failover (Server 1 to Server 2, Server 3, and Server 4) so playback automatically continues if one mirror is unavailable."
+              "text": "MooFlix features smart automatic multi-server failover (Server 1 to Backup 1 and Backup 2) so playback automatically continues if one mirror is unavailable."
             }
           },
           {
@@ -403,7 +401,7 @@
             "name": "Can I watch Live Sports and TV Series on MooFlix?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Yes. MooFlix offers complete TV series seasons and episodes alongside live cricket, football, and international sports streams with ad-free multi-server playback."
+              "text": "Yes. MooFlix offers complete TV series seasons and episodes alongside live cricket, football, and international sports streams with fast multi-server playback."
             }
           },
           {
@@ -572,50 +570,9 @@
     
     .text-glow { text-shadow: 0 0 10px rgba(229, 9, 20, 0.5); }
 
-    /* Instant Zero-Delay Ad Cleanse when Ads Free Mode or Video Player is active */
-    body.ads-free-mode [id*="container-"],
-    body.ads-free-mode [id*="adsterra"],
-    body.ads-free-mode [class*="adsterra"],
-    body.ads-free-mode [class*="monetag"],
-    body.ads-free-mode [id*="monetag"],
-    body.ads-free-mode [id*="zone_"],
-    body.ads-free-mode iframe[src*="quge5"],
-    body.ads-free-mode iframe[src*="heiressnicholasfitful"],
-    body.ads-free-mode iframe[src*="highperformanceformat"],
-    body.ads-free-mode iframe[src*="effectivecpmnetwork"],
-    body.ads-free-mode #mooflix-isolated-monetization-layer,
-    body.ads-free-mode aside[aria-label="Advertisements"],
-    body.ads-free-mode aside[aria-label="Sponsored Bottom Ad"],
-    body.ads-free-mode section[aria-label="Sponsored Banner"],
-    body.ads-free-mode div[data-ad-banner],
-    body.ads-free-mode body > div:not(#root):not(#portal-root),
-    body.player-active [id*="container-"],
-    body.player-active [id*="adsterra"],
-    body.player-active [class*="adsterra"],
-    body.player-active [class*="monetag"],
-    body.player-active [id*="monetag"],
-    body.player-active [id*="zone_"],
-    body.player-active [id*="socialbar"],
-    body.player-active [id*="asg_"],
-    body.player-active iframe[src*="quge5"],
-    body.player-active iframe[src*="heiressnicholasfitful"],
-    body.player-active iframe[src*="highperformanceformat"],
-    body.player-active iframe[src*="effectivecpmnetwork"],
-    body.player-active #mooflix-isolated-monetization-layer,
-    body.player-active aside[aria-label="Advertisements"],
-    body.player-active aside[aria-label="Sponsored Bottom Ad"],
-    body.player-active section[aria-label="Sponsored Banner"],
-    body.player-active div[data-ad-banner] {
+    /* Keep sticky bottom bar tucked away only while fullscreen video player is active */
+    body.player-active [data-ad-banner="sticky-bottom"] {
       display: none !important;
-      visibility: hidden !important;
-      opacity: 0 !important;
-      pointer-events: none !important;
-      height: 0 !important;
-      width: 0 !important;
-      max-height: 0 !important;
-      overflow: hidden !important;
-      margin: 0 !important;
-      padding: 0 !important;
     }
 
     @keyframes hero-zoom {

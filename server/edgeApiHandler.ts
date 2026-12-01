@@ -211,14 +211,14 @@ async function handlePlayerResolve(url: URL, env: EdgeEnv): Promise<Response> {
     }
   };
 
-  const [s1, s2, s4] = await Promise.all([checkServer1(), checkServer2(), checkServer4()]);
+  const [s1, s3, s4] = await Promise.all([checkServer1(), checkServer2(), checkServer4()]);
 
-  let recommendedServer: "1" | "2" | "3" | "4" | "5" = "1";
+  let recommendedServer: "1" | "3" | "4" = "1";
   if (s1 === true) {
     recommendedServer = "1";
   } else if (s1 === false) {
-    if (s2 === true || s2 === "unknown") recommendedServer = "2";
-    else recommendedServer = "3";
+    if (s3 === true || s3 === "unknown") recommendedServer = "3";
+    else recommendedServer = "4";
   }
 
   return jsonResponse(
@@ -227,10 +227,8 @@ async function handlePlayerResolve(url: URL, env: EdgeEnv): Promise<Response> {
       resolvedImdbId: imdbId || "",
       availability: {
         "1": s1,
-        "2": s2,
-        "3": "unknown" as const,
+        "3": s3,
         "4": s4,
-        "5": "unknown" as const,
       },
       recommendedServer,
     },
@@ -435,37 +433,90 @@ async function buildStaticSportsFallback(origin: string, env: EdgeEnv) {
     streams: sList,
   }));
 
-  return { success: true, timestamp: Math.floor(Date.now() / 1000), streams };
+  return { success: true, isFallback: true, timestamp: Math.floor(Date.now() / 1000), streams };
 }
 
 async function handleOndemandStreams(url: URL, env: EdgeEnv): Promise<Response> {
+  // 1. Primary live upstream: ondemand.st
   try {
     const upstreamRes = await fetchWithTimeout(
       "https://ondemand.st/papi/api/streams",
-      { headers: { "User-Agent": DEFAULT_UA, Accept: "application/json" } },
-      4500
+      {
+        headers: {
+          "User-Agent": DEFAULT_UA,
+          Accept: "application/json, text/plain, */*",
+          Referer: "https://ondemand.st/",
+        },
+        redirect: "follow",
+      },
+      6000
     );
 
     if (upstreamRes.ok) {
-      const data: any = await upstreamRes.json();
-      if (data && Array.isArray(data.streams) && data.streams.length > 0) {
-        return jsonResponse(data, 200, {
-          "Cache-Control": "public, max-age=60, s-maxage=60, stale-while-revalidate=300",
-        });
+      const contentType = upstreamRes.headers.get("content-type") || "";
+      const rawText = await upstreamRes.text();
+      if (contentType.includes("json") || rawText.trim().startsWith("{")) {
+        const data: any = JSON.parse(rawText);
+        if (data && Array.isArray(data.streams) && data.streams.length > 0) {
+          return jsonResponse(
+            { ...data, isFallback: false, source: "ondemand-live" },
+            200,
+            {
+              "Cache-Control": "public, max-age=60, s-maxage=60, stale-while-revalidate=180",
+            }
+          );
+        }
       }
     }
   } catch {
-    // Handled by fallback
+    // Handled by secondary mirror / fallback
   }
 
+  // 2. Secondary live upstream: api.ppv.st
+  try {
+    const ppvRes = await fetchWithTimeout(
+      "https://api.ppv.st/api/streams",
+      {
+        headers: {
+          "User-Agent": DEFAULT_UA,
+          Accept: "application/json, text/plain, */*",
+          Referer: "https://ppv.st/",
+        },
+        redirect: "follow",
+      },
+      5500
+    );
+
+    if (ppvRes.ok) {
+      const rawText = await ppvRes.text();
+      if (rawText.trim().startsWith("{")) {
+        const ppvData: any = JSON.parse(rawText);
+        if (ppvData && Array.isArray(ppvData.streams) && ppvData.streams.length > 0) {
+          return jsonResponse(
+            { ...ppvData, isFallback: false, source: "ppv-live" },
+            200,
+            {
+              "Cache-Control": "public, max-age=60, s-maxage=60, stale-while-revalidate=180",
+            }
+          );
+        }
+      }
+    }
+  } catch {
+    // Handled by static fallback
+  }
+
+  // 3. Static fallback tagged with isFallback: true & no-cache so client retries live CORS directly
   const fallback = await buildStaticSportsFallback(url.origin, env);
   if (fallback) {
     return jsonResponse(fallback, 200, {
-      "Cache-Control": "public, max-age=60, s-maxage=60, stale-while-revalidate=300",
+      "Cache-Control": "no-cache, no-store, must-revalidate",
     });
   }
 
-  return jsonResponse({ success: true, streams: [] }, 200, { "Cache-Control": "no-cache" });
+  return jsonResponse({ success: true, isFallback: true, streams: [] }, 200, {
+    "Cache-Control": "no-cache, no-store, must-revalidate",
+  });
 }
 
 async function handleCleanStream(req: Request, url: URL): Promise<Response> {
@@ -947,14 +998,18 @@ export async function handleEdgeRequest(req: Request, env: EdgeEnv = {}): Promis
     try {
       const r = await fetchWithTimeout(
         targetUrl,
-        { headers: { "User-Agent": DEFAULT_UA, Referer: "https://streamed.pk/" } },
+        { headers: { "User-Agent": DEFAULT_UA, Referer: "https://streamed.pk/" }, redirect: "follow" },
         4500
       );
+      const ct = r.headers.get("content-type") || "application/json";
       const body = await r.arrayBuffer();
+      if (!r.ok || (!ct.includes("image") && !ct.includes("json") && rawSubpath.startsWith("matches"))) {
+        return handleOndemandStreams(url, env);
+      }
       return new Response(body, {
         status: r.status,
         headers: {
-          "Content-Type": r.headers.get("content-type") || "application/json",
+          "Content-Type": ct,
           "Cache-Control": "public, max-age=60",
           ...CORS_HEADERS,
         },

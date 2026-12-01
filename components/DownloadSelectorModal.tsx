@@ -2,6 +2,8 @@ import React from 'react';
 import { ContentItem } from '../types';
 import { X, Download, ArrowRight, Zap, ShieldCheck } from 'lucide-react';
 import { getDownloadUrl } from '../utils/playerUtils';
+import { NativeRectangleAd } from './AdBanners';
+import { triggerSmartlink } from '../utils/smartlink';
 
 interface DownloadSelectorModalProps {
   item: ContentItem;
@@ -21,10 +23,10 @@ const DownloadSelectorModal: React.FC<DownloadSelectorModalProps> = ({
   onOpenInAppDownload,
 }) => {
   const isMovie = item.type === 'movie';
-  // Single high-speed direct download server per user request (Server 2 and ads removed)
   const downloadUrl = getDownloadUrl(item, 1, season, episode, imdbId);
 
   const handleDownload = () => {
+    triggerSmartlink();
     if (onOpenInAppDownload) {
       onOpenInAppDownload(downloadUrl, 'Direct High-Speed Server (Nxsha)');
     } else {
@@ -34,11 +36,11 @@ const DownloadSelectorModal: React.FC<DownloadSelectorModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[700] bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-150 select-none"
+      className="fixed inset-0 z-[700] bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-150 select-none overflow-y-auto"
       onClick={onClose}
     >
       <div
-        className="relative bg-[#111116] border border-white/10 p-5 sm:p-6 rounded-3xl w-full max-w-sm sm:max-w-md shadow-2xl animate-in zoom-in-95 duration-150"
+        className="relative bg-[#111116] border border-white/10 p-5 sm:p-6 rounded-3xl w-full max-w-sm sm:max-w-md shadow-2xl animate-in zoom-in-95 duration-150 my-auto"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Close Button */}
@@ -65,7 +67,7 @@ const DownloadSelectorModal: React.FC<DownloadSelectorModalProps> = ({
           </p>
         </div>
 
-        {/* Single Verified Download Server (Server 2 removed, pure ad-free experience) */}
+        {/* Verified Download Server */}
         <div className="space-y-3">
           <button
             type="button"
@@ -86,7 +88,7 @@ const DownloadSelectorModal: React.FC<DownloadSelectorModalProps> = ({
                   </span>
                 </div>
                 <span className="text-[11px] text-neutral-400 block mt-0.5 truncate">
-                  nxsha.space • Clean Direct Download (No Ads)
+                  nxsha.space • Direct High-Speed Mirror
                 </span>
               </div>
             </div>
@@ -96,10 +98,14 @@ const DownloadSelectorModal: React.FC<DownloadSelectorModalProps> = ({
           </button>
         </div>
 
-        {/* Ad-free guarantee note */}
+        {/* High-Conversion 300x250 Adsterra Placement inside Download Modal */}
+        <div className="mt-4">
+          <NativeRectangleAd />
+        </div>
+
         <div className="mt-4 pt-3 border-t border-white/[0.08] flex items-center justify-center gap-2 text-emerald-400 text-xs font-semibold">
           <ShieldCheck size={14} />
-          <span>Zero Ads & Popup Shield Active</span>
+          <span>Verified High-Speed Mirror Ready</span>
         </div>
       </div>
     </div>

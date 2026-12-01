@@ -26,7 +26,7 @@ const Footer: React.FC<FooterProps> = ({ onOpenPage, onNavigateTab }) => {
             </div>
 
             <p className="text-xs text-neutral-400 leading-relaxed max-w-md">
-              <strong>MooFlix</strong> is an ad-free online streaming platform offering instant access to movies, trending web series, anime, and live sports in Ultra HD 4K with automatic multi-server failover.
+              <strong>MooFlix</strong> is an online streaming platform offering instant access to movies, trending web series, anime, and live sports in Ultra HD 4K with automatic multi-server failover.
             </p>
           </div>
 
@@ -203,7 +203,7 @@ const Footer: React.FC<FooterProps> = ({ onOpenPage, onNavigateTab }) => {
           </p>
 
           <div className="flex items-center gap-4 shrink-0 text-neutral-400">
-            <span>Ad-Free HD Streaming</span>
+            <span>Ultra HD 4K Streaming</span>
             <span>•</span>
             <button 
               type="button" 

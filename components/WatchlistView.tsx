@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { ContentItem } from '../types';
 import MovieCard from './MovieCard';
 import { Bookmark, Trash2, Sparkles } from 'lucide-react';
+import { BannerAd, NativeAdRow } from './AdBanners';
 
 interface WatchlistViewProps {
   onItemClick: (item: ContentItem) => void;
@@ -124,6 +125,8 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({ onItemClick, onExp
         )}
       </div>
 
+      <BannerAd className="mb-6" />
+
       {showClearConfirm && (
         <div 
           className="fixed inset-0 z-[600] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
@@ -202,6 +205,8 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({ onItemClick, onExp
           ))}
         </div>
       )}
+
+      <NativeAdRow className="mt-4 mb-10" />
     </div>
   );
 };

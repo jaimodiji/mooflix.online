@@ -191,14 +191,14 @@ async function handlePlayerResolve(url: URL): Promise<Response> {
     }
   };
 
-  const [s1, s2, s4] = await Promise.all([checkServer1(), checkServer2(), checkServer4()]);
+  const [s1, s3, s4] = await Promise.all([checkServer1(), checkServer2(), checkServer4()]);
 
-  let recommendedServer: "1" | "2" | "3" | "4" | "5" = "1";
+  let recommendedServer: "1" | "3" | "4" = "1";
   if (s1 === true) {
     recommendedServer = "1";
   } else if (s1 === false) {
-    if (s2 === true || s2 === "unknown") recommendedServer = "2";
-    else recommendedServer = "3";
+    if (s3 === true || s3 === "unknown") recommendedServer = "3";
+    else recommendedServer = "4";
   } else {
     recommendedServer = "1";
   }
@@ -209,10 +209,8 @@ async function handlePlayerResolve(url: URL): Promise<Response> {
       resolvedImdbId: imdbId || "",
       availability: {
         "1": s1,
-        "2": s2,
-        "3": "unknown" as const,
+        "3": s3,
         "4": s4,
-        "5": "unknown" as const,
       },
       recommendedServer,
     },

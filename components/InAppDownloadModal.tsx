@@ -72,7 +72,7 @@ const InAppDownloadModal: React.FC<InAppDownloadModalProps> = ({
             <div className="flex items-center gap-1.5 text-[10px] sm:text-xs text-neutral-400 truncate">
               <span className="text-emerald-400 font-semibold">{serverName}</span>
               <span>•</span>
-              <span className="text-neutral-500 truncate">Clean In-App Download</span>
+              <span className="text-neutral-500 truncate">Direct High-Speed Download</span>
             </div>
           </div>
         </div>
@@ -115,10 +115,10 @@ const InAppDownloadModal: React.FC<InAppDownloadModalProps> = ({
             </div>
             <div className="flex items-center gap-2 text-white font-bold text-sm sm:text-base">
               <Loader2 size={16} className="animate-spin text-red-500" />
-              <span>Loading Clean Download Link...</span>
+              <span>Loading Download Mirror...</span>
             </div>
             <p className="text-neutral-400 text-xs mt-1 text-center max-w-xs">
-              Direct high-speed download window. Popup ads & trackers blocked.
+              Direct high-speed download window preparing your HD file.
             </p>
           </div>
         )}
@@ -139,7 +139,7 @@ const InAppDownloadModal: React.FC<InAppDownloadModalProps> = ({
       <footer className="py-2.5 px-4 bg-[#111116] border-t border-white/[0.06] flex items-center justify-between text-[11px] text-neutral-400 shrink-0">
         <div className="flex items-center gap-1.5 truncate">
           <ShieldCheck size={14} className="text-emerald-400 shrink-0" />
-          <span className="truncate text-emerald-300 font-semibold">Ad-Block Active: All popup ads and redirect attempts are blocked</span>
+          <span className="truncate text-emerald-300 font-semibold">Verified Direct High-Speed Mirror • HD Quality</span>
         </div>
       </footer>
     </div>

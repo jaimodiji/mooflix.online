@@ -49,7 +49,7 @@ export const SocialBacklinkShareModal: React.FC<SocialBacklinkShareModalProps> =
       name: 'X (Twitter)',
       desc: 'Post trending Hollywood & movie tweet',
       color: 'bg-black hover:bg-neutral-900 text-white border border-white/20',
-      url: `https://twitter.com/intent/tweet?text=${encodeURIComponent(`Stream ${item.title} free in 4K UHD with zero ads/buffering on #MooFlix!`)}&url=${encodeURIComponent(shareUrl)}`,
+      url: `https://twitter.com/intent/tweet?text=${encodeURIComponent(`Stream ${item.title} free in 4K UHD with fast multi-server streaming on #MooFlix!`)}&url=${encodeURIComponent(shareUrl)}`,
       icon: (
         <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
           <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/>

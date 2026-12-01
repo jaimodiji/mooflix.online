@@ -242,7 +242,7 @@ export const SEED_NEWS_ITEMS: NewsItem[] = [
     pubDate: new Date(Date.now() - 25 * 60 * 1000).toISOString(),
     imageUrl: 'https://images.unsplash.com/photo-1508098682722-e99c43a406b2?w=900&auto=format&fit=crop&q=80',
     snippet: 'A night of European drama saw Kylian Mbappé and Erling Haaland deliver masterclass strikes under the floodlights to secure semifinal progression.',
-    fullContent: 'European football reached fever pitch as the Champions League knockout stages unfolded. Real Madrid exhibited their trademark resilience with a 90th-minute winner, while Manchester City dominated possession with surgical precision. Fans can stream European fixtures live with zero ads on MooFlix.',
+    fullContent: 'European football reached fever pitch as the Champions League knockout stages unfolded. Real Madrid exhibited their trademark resilience with a 90th-minute winner, while Manchester City dominated possession with surgical precision. Fans can stream European fixtures live in crisp HD on MooFlix.',
     keywords: ['UEFA Champions League', 'Real Madrid', 'Manchester City', 'Erling Haaland', 'Kylian Mbappe']
   },
   {

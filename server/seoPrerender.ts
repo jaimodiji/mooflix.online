@@ -40,7 +40,7 @@ export function renderPageWithSeo(templateHtml: string, reqPath: string): string
   const canonicalUrl = `https://mooflix.online${cleanPath === '/' ? '/' : cleanPath}`;
 
   let pageTitle = 'MooFlix — Watch Free Movies, TV Series & Live Sports in HD';
-  let metaDescription = 'Stream trending movies, web series, anime, and live sports on MooFlix in Ultra HD 4K with zero ads and automatic multi-server player failover.';
+  let metaDescription = 'Stream trending movies, web series, anime, and live sports on MooFlix in Ultra HD 4K with fast multi-server player failover.';
   let ogImage = 'https://mooflix.online/icons/og-image.jpg';
   let jsonLd: any = null;
   let bodyContentHtml = '';
@@ -506,7 +506,7 @@ export function renderPageWithSeo(templateHtml: string, reqPath: string): string
   // 15. LIVE SPORTS
   else if (cleanPath === '/sports' || cleanPath === '/sport' || cleanPath === '/live') {
     pageTitle = 'Watch Live Sports, Cricket & Football Free HD | MooFlix';
-    metaDescription = 'Stream live cricket, IPL, football, UFC, Formula 1, and international sports channels on MooFlix in HD with zero ads and automatic server failover.';
+    metaDescription = 'Stream live cricket, IPL, football, UFC, Formula 1, and international sports channels on MooFlix in HD with automatic server failover.';
     jsonLd = {
       "@context": "https://schema.org",
       "@type": "CollectionPage",
@@ -522,7 +522,7 @@ export function renderPageWithSeo(templateHtml: string, reqPath: string): string
     bodyContentHtml = `
     <div style="max-width: 1200px; margin: 0 auto; padding: 48px 20px;">
       <h1 style="font-size: 36px; font-weight: 900; color: #ffffff; margin-bottom: 12px;">Live Sports &amp; Match Arena</h1>
-      <p style="font-size: 16px; color: #9ca3af; margin-bottom: 32px;">Stream live cricket, football, motorsport, combat sports, and 24/7 sports broadcasters on MooFlix with zero ads and automatic Server 1/2/3 failover.</p>
+      <p style="font-size: 16px; color: #9ca3af; margin-bottom: 32px;">Stream live cricket, football, motorsport, combat sports, and 24/7 sports broadcasters on MooFlix in HD with automatic Server 1/2/3 failover.</p>
       <div style="display: flex; gap: 12px; flex-wrap: wrap;">
         <a href="/movies" style="color: #e50914; font-weight: 700; text-decoration: none;">Explore Movies &rarr;</a>
         <a href="/series" style="color: #e50914; font-weight: 700; text-decoration: none;">Explore TV Series &rarr;</a>

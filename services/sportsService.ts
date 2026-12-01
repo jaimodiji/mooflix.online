@@ -55,6 +55,8 @@ export interface OnDemandApiResponse {
   timestamp: number;
   READ_ME?: string;
   performance?: number;
+  isFallback?: boolean;
+  source?: string;
   streams: OnDemandCategory[];
 }
 
@@ -159,33 +161,77 @@ let ondemandCache: { data: OnDemandApiResponse; time: number } | null = null;
 
 const API_BASE_URL = typeof window !== 'undefined' ? '/api/ondemand' : 'https://ondemand.st/papi/api';
 
+async function fetchJsonWithTimeout(url: string, timeoutMs = 6000): Promise<OnDemandApiResponse | null> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: controller?.signal,
+    });
+    if (!res.ok) return null;
+    const contentType = res.headers.get('content-type') || '';
+    const text = await res.text();
+    const trimmed = text.trim();
+    if (!contentType.includes('application/json') && !trimmed.startsWith('{')) {
+      return null;
+    }
+    const data = JSON.parse(trimmed) as OnDemandApiResponse;
+    if (data && Array.isArray(data.streams) && data.streams.length > 0) {
+      return data;
+    }
+  } catch {
+    // Handled by caller
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  return null;
+}
+
 /**
- * Fetch All Live & Scheduled Streams from ondemand.st API with Static Deployment Resiliency
+ * Fetch All Live & Scheduled Streams with Cloudflare-resilient Multi-Tier Strategy:
+ * 1) Edge /api/ondemand/streams proxy (live data only; never short-circuits on static fallback)
+ * 2) Direct CORS browser fetch to https://ondemand.st/papi/api/streams (Access-Control-Allow-Origin: *)
+ * 3) Direct CORS fallback to https://api.ppv.st/api/streams
+ * 4) Server fallback / /data/sports_streams.json / bundled fixtures
  */
-export async function fetchOnDemandStreams(): Promise<{ categories: OnDemandCategory[]; allStreams: OnDemandStream[] }> {
+export async function fetchOnDemandStreams(forceRefresh = false): Promise<{ categories: OnDemandCategory[]; allStreams: OnDemandStream[] }> {
   const now = Date.now();
-  if (ondemandCache && now - ondemandCache.time < 60000) {
+  if (!forceRefresh && ondemandCache && !ondemandCache.data.isFallback && now - ondemandCache.time < 60000) {
     return processOnDemandData(ondemandCache.data);
   }
 
-  // 1. Try local fullstack API proxy (if running on Node.js)
-  try {
-    const res = await fetch(`${API_BASE_URL}/streams`, {
-      headers: {
-        'Accept': 'application/json',
-      },
-    });
+  let serverFallbackPayload: OnDemandApiResponse | null = null;
 
-    const contentType = res.headers.get('content-type') || '';
-    if (res.ok && contentType.includes('application/json')) {
-      const data: OnDemandApiResponse = await res.json();
-      if (data && Array.isArray(data.streams) && data.streams.length > 0) {
-        ondemandCache = { data, time: now };
-        return processOnDemandData(data);
-      }
+  // 1. Try edge/server proxy endpoint
+  const cacheBust = forceRefresh ? `?t=${now}` : '';
+  const apiData = await fetchJsonWithTimeout(`${API_BASE_URL}/streams${cacheBust}`, 6000);
+  if (apiData) {
+    if (!apiData.isFallback) {
+      ondemandCache = { data: apiData, time: now };
+      return processOnDemandData(apiData);
     }
-  } catch (err) {
-    // Continue to static host fallback
+    serverFallbackPayload = apiData;
+  }
+
+  // 2. Direct browser CORS fetch to ondemand.st (critical when Cloudflare edge IP is rate-limited/challenged)
+  if (typeof window !== 'undefined') {
+    const directOndemand = await fetchJsonWithTimeout('https://ondemand.st/papi/api/streams', 6500);
+    if (directOndemand) {
+      ondemandCache = { data: { ...directOndemand, isFallback: false }, time: now };
+      return processOnDemandData(directOndemand);
+    }
+
+    const directPpv = await fetchJsonWithTimeout('https://api.ppv.st/api/streams', 5500);
+    if (directPpv) {
+      ondemandCache = { data: { ...directPpv, isFallback: false }, time: now };
+      return processOnDemandData(directPpv);
+    }
+  }
+
+  // 3. Use server static fallback if live APIs were unreachable
+  if (serverFallbackPayload) {
+    return processOnDemandData(serverFallbackPayload);
   }
 
   // 2. Try static public sports JSON dataset (guaranteed 200 OK on Vercel, Netlify, Cloudflare, Firebase, etc.)
@@ -504,8 +550,8 @@ const CATEGORY_META: Record<string, { icon: string; name: string }> = {
 /**
  * Fetch Sports Categories with real-time match counts
  */
-export async function fetchSportsList(): Promise<SportCategory[]> {
-  const { categories, allStreams } = await fetchOnDemandStreams();
+export async function fetchSportsList(forceRefresh = false): Promise<SportCategory[]> {
+  const { categories, allStreams } = await fetchOnDemandStreams(forceRefresh);
 
   const standardCategories = [
     { id: 'all', name: 'All Sports', icon: '🏆' },
@@ -561,9 +607,10 @@ export async function fetchSportsList(): Promise<SportCategory[]> {
  */
 export async function fetchMatches(
   sportCategory = 'all',
-  filter: 'all' | 'live' | 'upcoming' | 'channels' | 'vods' = 'all'
+  filter: 'all' | 'live' | 'upcoming' | 'channels' | 'vods' = 'all',
+  forceRefresh = false
 ): Promise<APIMatch[]> {
-  const { allStreams } = await fetchOnDemandStreams();
+  const { allStreams } = await fetchOnDemandStreams(forceRefresh);
   let matches = allStreams.map(convertOnDemandToMatch);
 
   // If ondemand.st API returned 0 streams, use bundled static events with active timestamps
@@ -643,15 +690,15 @@ export async function fetchMatches(
 /**
  * Fetch Live Matches only
  */
-export async function fetchLiveMatches(): Promise<APIMatch[]> {
-  return fetchMatches('all', 'live');
+export async function fetchLiveMatches(forceRefresh = false): Promise<APIMatch[]> {
+  return fetchMatches('all', 'live', forceRefresh);
 }
 
 /**
  * Fetch Live Sports TV Channels
  * Guaranteed 219+ live broadcaster channels across Sky Sports, Willow, TNT, Fox, NBC, ESPN, etc.
  */
-export async function fetchLiveSportsChannels(): Promise<LiveSportsChannel[]> {
+export async function fetchLiveSportsChannels(forceRefresh = false): Promise<LiveSportsChannel[]> {
   const channelMap = new Map<string, LiveSportsChannel>();
   const channelUrlSets = new Map<string, Set<string>>();
 
@@ -683,7 +730,7 @@ export async function fetchLiveSportsChannels(): Promise<LiveSportsChannel[]> {
   };
 
   try {
-    const { allStreams } = await fetchOnDemandStreams();
+    const { allStreams } = await fetchOnDemandStreams(forceRefresh);
 
     // 1. Prioritize live 24/7-streams category and always_live channels from ondemand.st
     allStreams.forEach((stream) => {

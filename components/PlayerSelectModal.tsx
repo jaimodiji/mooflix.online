@@ -29,32 +29,20 @@ export const PlayerSelectModal: React.FC<PlayerSelectModalProps> = ({
     {
       id: '1' as ServerProvider,
       name: 'Server 1',
-      tag: 'Fast HD • Multi-Audio • Auto-Switch',
-      badge: 'Primary',
+      tag: 'Fast HD • Multi-Audio • Primary',
+      badge: 'Main',
     },
     {
-      id: '2' as ServerProvider,
-      name: 'Server 2',
+      id: '3' as ServerProvider,
+      name: 'Backup 1',
       tag: 'Dual Audio (Hindi/Eng) • 4K Ultra HD',
       badge: 'Play4U',
     },
     {
-      id: '3' as ServerProvider,
-      name: 'Server 3',
-      tag: 'Fast Mirror • Backup HD Stream',
-      badge: 'Backup',
-    },
-    {
       id: '4' as ServerProvider,
-      name: 'Server 4',
-      tag: 'Ultra HD Reserve Mirror',
-      badge: 'Reserve',
-    },
-    {
-      id: '5' as ServerProvider,
-      name: 'Server 5',
-      tag: 'Multi-Audio HD (Hindi/Eng)',
-      badge: 'VidBolt',
+      name: 'Backup 2',
+      tag: 'Fast HD Mirror • Multi-Subtitle',
+      badge: 'Nxsha',
     },
   ];
 
@@ -82,7 +70,7 @@ export const PlayerSelectModal: React.FC<PlayerSelectModalProps> = ({
         <div className="mb-4 text-center">
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-white/10 border border-white/15 text-[11px] font-bold text-white mb-2">
             <Sparkles size={12} className="text-amber-400" />
-            <span>Select Ad-Free Player</span>
+            <span>Select Streaming Player</span>
           </div>
           <h3 className="text-base sm:text-lg font-black text-white truncate max-w-[280px] sm:max-w-[340px] mx-auto">
             {item.title}
@@ -120,7 +108,7 @@ export const PlayerSelectModal: React.FC<PlayerSelectModalProps> = ({
 
         <div className="mt-3 pt-3 border-t border-white/10 flex items-center justify-center gap-1.5 text-[11px] sm:text-xs text-neutral-300 font-medium bg-white/[0.03] p-2.5 rounded-xl border border-white/5">
           <AlertTriangle size={13} className="text-amber-400 shrink-0" />
-          <span>Auto-failover switches automatically if a server is unavailable.</span>
+          <span>Starts on your chosen server. Switch to Backup 1 or Backup 2 anytime if needed.</span>
         </div>
       </div>
     </div>

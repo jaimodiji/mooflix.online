@@ -261,7 +261,7 @@ export const EmbedShareModal: React.FC<EmbedShareModalProps> = ({
 
           {/* API Endpoints Documentation */}
           <div className="bg-black/40 border border-white/10 rounded-xl p-3 text-xs text-neutral-400 space-y-1.5 font-mono">
-            <div className="font-semibold text-neutral-300 font-sans">Ad-Free Auto-Failover Player API Formats:</div>
+            <div className="font-semibold text-neutral-300 font-sans">Auto-Failover Player API Formats:</div>
             <div className="text-[11px] text-neutral-300 bg-white/5 p-1.5 rounded">
               <span className="text-red-400 font-bold">Movie:</span> {origin}/embed/movie/:tmdb_or_imdb_id
             </div>

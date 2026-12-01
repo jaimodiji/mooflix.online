@@ -1,18 +1,16 @@
 import React, { useState, useEffect } from 'react';
-import { Search, Bookmark, Code } from 'lucide-react';
+import { Search, Bookmark } from 'lucide-react';
 
 interface NavbarProps {
   activeTab: string;
   onNavigate: (tab: string) => void;
   onOpenSearch?: () => void;
-  onOpenApiModal?: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({ 
   activeTab, 
   onNavigate, 
   onOpenSearch, 
-  onOpenApiModal,
 }) => {
   const [isScrolled, setIsScrolled] = useState(false);
 
@@ -101,18 +99,6 @@ export const Navbar: React.FC<NavbarProps> = ({
             <Bookmark size={15} />
           </button>
 
-          {/* API Button next to Watch Later on Mobile */}
-          <button
-            type="button"
-            onClick={() => onOpenApiModal?.()}
-            className="flex items-center gap-1 px-2.5 h-8 sm:h-9 rounded-full bg-white/[0.08] hover:bg-white/20 border border-white/15 text-neutral-200 hover:text-white transition-all cursor-pointer shadow-[inset_0_1px_1px_rgba(255,255,255,0.2)] backdrop-blur-md active:scale-95 text-xs font-bold"
-            aria-label="Player API"
-            title="Player API"
-          >
-            <Code size={13} className="text-red-500" />
-            <span>API</span>
-          </button>
-
           {/* Search Button */}
           <button
             type="button"
@@ -139,18 +125,6 @@ export const Navbar: React.FC<NavbarProps> = ({
             <kbd className="hidden md:inline-block ml-1 text-[10px] bg-white/15 text-neutral-300 px-1.5 py-0.5 rounded font-mono border border-white/10">
               /
             </kbd>
-          </button>
-
-          {/* API Button placed immediately next to Search in Desktop Header */}
-          <button
-            type="button"
-            onClick={() => onOpenApiModal?.()}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 md:py-2 rounded-full bg-white/[0.08] hover:bg-white/[0.18] border border-white/15 hover:border-red-500/40 text-neutral-200 hover:text-white transition-all text-xs sm:text-sm font-bold cursor-pointer shadow-[inset_0_1px_1px_rgba(255,255,255,0.2)] backdrop-blur-md active:scale-95 group select-none"
-            aria-label="Player API"
-            title="Player Embed API"
-          >
-            <Code size={15} className="text-red-500 group-hover:scale-110 transition-transform" />
-            <span>API</span>
           </button>
         </div>
       </nav>

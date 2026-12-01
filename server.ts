@@ -650,28 +650,22 @@ app.get("/api/player/resolve", async (req, res) => {
     }
   };
 
-  const [s1, s2, s4] = await Promise.all([checkServer1(), checkServer2(), checkServer4()]);
+  const [s1, s3, s4] = await Promise.all([checkServer1(), checkServer2(), checkServer4()]);
 
   const availability = {
     "1": s1,
-    "2": s2,
-    "3": "unknown" as const,
+    "3": s3,
     "4": s4,
-    "5": "unknown" as const,
   };
 
-  // Determine recommended server strictly in 1 -> 2 -> 3 -> 4 -> 5 failover order:
-  // If Server 1 has confirmed stream (or uncertain), prefer it unless confirmed false.
-  // If Server 1 is false, try Server 2 (if confirmed true), else Server 3 (always loadable via browser Cloudflare challenge), else Server 4/5.
-  let recommendedServer: "1" | "2" | "3" | "4" | "5" = "1";
+  // Determine recommended server strictly in 1 -> 3 -> 4 failover order
+  let recommendedServer: "1" | "3" | "4" = "1";
   if (s1 === true) {
     recommendedServer = "1";
   } else if (s1 === false) {
-    if (s2 === true) recommendedServer = "2";
-    else if (s2 === "unknown") recommendedServer = "2";
-    else recommendedServer = "3";
+    if (s3 === true || s3 === "unknown") recommendedServer = "3";
+    else recommendedServer = "4";
   } else {
-    // s1 is unknown (e.g. timeout), keep 1 so proxy attempts and falls back cleanly via postMessage
     recommendedServer = "1";
   }
 
@@ -912,40 +906,58 @@ app.get(["/api/ondemand/streams", "/api/sports/streams", "/api/ppv/streams"], as
           category,
           streams: sList,
         }));
-        return { success: true, timestamp: Math.floor(Date.now() / 1000), streams };
+        return { success: true, isFallback: true, timestamp: Math.floor(Date.now() / 1000), streams };
       }
     } catch {}
     return null;
   };
 
   try {
-    const upstreamRes = await fetch("https://ondemand.st/papi/api/streams", {
-      headers: ONDEMAND_HEADERS,
-    });
+    const upstreamRes = await fetchWithTimeout("https://ondemand.st/papi/api/streams", {
+      headers: { ...ONDEMAND_HEADERS, "Referer": "https://ondemand.st/" },
+    }, 6000);
 
     if (upstreamRes.ok) {
-      const data = await upstreamRes.json();
+      const data: any = await upstreamRes.json();
       if (data && Array.isArray(data.streams) && data.streams.length > 0) {
-        ondemandStreamsCache = { data, time: now };
+        const livePayload = { ...data, isFallback: false, source: "ondemand-live" };
+        ondemandStreamsCache = { data: livePayload, time: now };
         res.setHeader("Content-Type", "application/json; charset=utf-8");
         res.setHeader("Cache-Control", "public, max-age=60");
-        return res.json(data);
+        return res.json(livePayload);
       }
     }
-  } catch (err: any) {
-    // Upstream error handled by fallback below
+  } catch {
+    // Secondary live mirror handled below
+  }
+
+  try {
+    const ppvRes = await fetchWithTimeout("https://api.ppv.st/api/streams", {
+      headers: { ...ONDEMAND_HEADERS, "Referer": "https://ppv.st/" },
+    }, 5500);
+    if (ppvRes.ok) {
+      const ppvData: any = await ppvRes.json();
+      if (ppvData && Array.isArray(ppvData.streams) && ppvData.streams.length > 0) {
+        const livePayload = { ...ppvData, isFallback: false, source: "ppv-live" };
+        ondemandStreamsCache = { data: livePayload, time: now };
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.setHeader("Cache-Control", "public, max-age=60");
+        return res.json(livePayload);
+      }
+    }
+  } catch {
+    // Fallback handled below
   }
 
   const fallback = getLocalSportsFallback();
   if (fallback) {
-    ondemandStreamsCache = { data: fallback, time: now };
     res.setHeader("Content-Type", "application/json; charset=utf-8");
-    res.setHeader("Cache-Control", "public, max-age=60");
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
     return res.json(fallback);
   }
 
   if (ondemandStreamsCache) return res.json(ondemandStreamsCache.data);
-  return res.status(200).json({ success: true, streams: [] });
+  return res.status(200).json({ success: true, isFallback: true, streams: [] });
 });
 
 app.get(["/api/ondemand/ping", "/api/sports/ping"], async (_req, res) => {

@@ -27,7 +27,6 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const triedIndicesRef = useRef<Set<number>>(new Set([0]));
 
   const [streams, setStreams] = useState<StreamSource[]>([]);
   const [selectedStreamIndex, setSelectedStreamIndex] = useState<number>(0);
@@ -35,15 +34,14 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
   const [iframeKey, setIframeKey] = useState<number>(0);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [isFeedMenuOpen, setIsFeedMenuOpen] = useState<boolean>(false);
-  const [failoverBanner, setFailoverBanner] = useState<string | null>(null);
 
   const ppv = match.rawPpvStream;
   const timeInfo = formatMatchTime(match.date, ppv?.starts_at);
   const isLive = timeInfo.status === 'live' || match.rawOnDemandStream?.status === 'live';
 
-  // Anti-Popup Shield for Sports Player (Zero Ads)
+  // Keep player container clean while sports stream is active
   useEffect(() => {
-    document.body.classList.add('player-active', 'ads-free-mode');
+    document.body.classList.add('player-active');
     const originalOpen = window.open;
 
     const blockedOpen = function () {
@@ -68,7 +66,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     } catch {}
 
     return () => {
-      document.body.classList.remove('player-active', 'ads-free-mode');
+      document.body.classList.remove('player-active');
       window.open = originalOpen;
       try {
         if (window.top && window.top !== window) {
@@ -100,12 +98,10 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     };
   }, []);
 
-  // Load streams for the match
+  // Load streams for the match (always starts on Server 1, no automatic switching)
   useEffect(() => {
     let isMounted = true;
     setLoading(true);
-    triedIndicesRef.current = new Set([0]);
-    setFailoverBanner(null);
 
     fetchAllStreamsForMatch(match).then((sources) => {
       if (!isMounted) return;
@@ -125,55 +121,14 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     };
   }, [match]);
 
-  // Auto-failover to next available sports server on error/offline/10s timeout
-  const advanceToNextStream = useCallback((reason: 'error' | 'timeout' = 'error') => {
-    if (streams.length <= 1) {
-      if (reason === 'timeout') setLoading(false);
-      return;
-    }
-    triedIndicesRef.current.add(selectedStreamIndex);
-
-    const nextIdx = streams.findIndex((_, idx) => !triedIndicesRef.current.has(idx));
-    if (nextIdx === -1) {
-      if (reason === 'timeout') setLoading(false);
-      return;
-    }
-
-    triedIndicesRef.current.add(nextIdx);
-    setFailoverBanner(
-      reason === 'timeout'
-        ? `Server ${selectedStreamIndex + 1} took more than 10s — switching automatically to Server ${nextIdx + 1}...`
-        : `Server ${selectedStreamIndex + 1} unavailable — switching automatically to Server ${nextIdx + 1}...`
-    );
-    setSelectedStreamIndex(nextIdx);
-    setLoading(true);
-    setIframeKey((k) => k + 1);
-  }, [streams, selectedStreamIndex]);
-
-  // Auto-switch server if sports stream stays loading for more than 10 seconds
+  // Clear loading overlay after 8s if iframe doesn't fire onLoad (without switching server)
   useEffect(() => {
     if (!loading || streams.length === 0) return;
     const timeoutId = setTimeout(() => {
-      advanceToNextStream('timeout');
-    }, 10000);
+      setLoading(false);
+    }, 8000);
     return () => clearTimeout(timeoutId);
-  }, [loading, streams.length, selectedStreamIndex, iframeKey, advanceToNextStream]);
-
-  useEffect(() => {
-    const handleMessage = (event: MessageEvent) => {
-      if (event.data && event.data.type === 'MOOFLIX_SPORTS_ERROR') {
-        advanceToNextStream('error');
-      }
-    };
-    window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
-  }, [advanceToNextStream]);
-
-  useEffect(() => {
-    if (!failoverBanner) return;
-    const t = setTimeout(() => setFailoverBanner(null), 4500);
-    return () => clearTimeout(t);
-  }, [failoverBanner]);
+  }, [loading, streams.length, selectedStreamIndex, iframeKey]);
 
   const handleClose = useCallback(() => {
     if (document.fullscreenElement) {
@@ -350,7 +305,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
                   onClick={(e) => e.stopPropagation()}
                 >
                   <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-neutral-400 border-b border-white/10 mb-0.5">
-                    Select Server ({streams.length} Available • Zero Ads)
+                    Select Server ({streams.length} Available • Fast HD)
                   </div>
                   {streams.map((s, idx) => {
                     const isSelected = selectedStreamIndex === idx;
@@ -361,7 +316,6 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
                         onClick={() => {
                           setSelectedStreamIndex(idx);
                           setIsFeedMenuOpen(false);
-                          setFailoverBanner(null);
                           setLoading(true);
                           setIframeKey((k) => k + 1);
                         }}
@@ -377,7 +331,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
                       >
                         <div className="flex flex-col truncate pr-2">
                           <span className="font-bold truncate">Server {idx + 1}</span>
-                          <span className="text-[9px] opacity-75">{s.hd ? '1080p HD • Zero Ads' : '720p HD • Zero Ads'}</span>
+                          <span className="text-[9px] opacity-75">{s.hd ? '1080p HD • Live Feed' : '720p HD • Live Feed'}</span>
                         </div>
                         <span
                           className={`text-[9px] px-1.5 py-0.5 rounded font-mono font-bold shrink-0 ${
@@ -436,12 +390,6 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
             isFullscreen ? 'h-full' : 'aspect-video md:h-full md:aspect-auto max-h-[100vh]'
           }`}
         >
-          {failoverBanner && (
-            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-black/90 border border-red-500/50 text-white px-3.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold shadow-xl pointer-events-none whitespace-nowrap">
-              {failoverBanner}
-            </div>
-          )}
-
           {loading && (
             <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black gap-2 text-white pointer-events-none p-4">
               <div className="w-8 h-8 sm:w-10 sm:h-10 border-3 border-white/20 border-t-[#e50914] rounded-full animate-spin" />
@@ -467,7 +415,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
                 display: 'block',
               }}
               onLoad={() => setLoading(false)}
-              onError={() => advanceToNextStream('error')}
+              onError={() => setLoading(false)}
               allowFullScreen
               scrolling="no"
               referrerPolicy="no-referrer-when-downgrade"
@@ -508,7 +456,6 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
                         type="button"
                         onClick={() => {
                           setSelectedStreamIndex(idx);
-                          setFailoverBanner(null);
                           setLoading(true);
                           setIframeKey((k) => k + 1);
                         }}

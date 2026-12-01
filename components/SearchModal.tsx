@@ -4,6 +4,7 @@ import { ContentItem } from '../types';
 import { searchContentDetailed, SearchResultWithMeta, PersonResult, fetchPersonFilmography, searchByExactTitleAndYear, fetchTrendingMovies } from '../services/tmdbService';
 import MovieCard from './MovieCard';
 import { MovieGridSkeleton } from './Skeletons';
+import { BannerAd, NativeRectangleAd } from './AdBanners';
 
 interface SearchModalProps {
   isOpen: boolean;
@@ -481,6 +482,10 @@ const SearchModal: React.FC<SearchModalProps> = ({ isOpen, onClose, onItemClick 
                     />
                   ))}
                 </div>
+
+                <div className="mt-8">
+                  <BannerAd />
+                </div>
               </div>
             </div>
           )}
@@ -749,6 +754,10 @@ const SearchModal: React.FC<SearchModalProps> = ({ isOpen, onClose, onItemClick 
                       </p>
                     </div>
                   )}
+
+                  <div className="mt-4 pb-16">
+                    <NativeRectangleAd dualOnDesktop />
+                  </div>
                 </div>
               )}
             </div>

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect } from 'react';
 
 interface AdBlockContextType {
   isAdBlockDetected: boolean;
@@ -15,7 +15,7 @@ interface AdBlockContextType {
 const AdBlockContext = createContext<AdBlockContextType>({
   isAdBlockDetected: false,
   isAdBlockOn: false,
-  isAdsFreeMode: true,
+  isAdsFreeMode: false,
   isAdSenseSafeMode: false,
   toggleAdsFreeMode: () => {},
   toggleAdSenseSafeMode: () => {},
@@ -27,31 +27,14 @@ const AdBlockContext = createContext<AdBlockContextType>({
 export const runAdBlockDetection = async (): Promise<boolean> => false;
 
 export const AdBlockProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [isAdsFreeMode] = useState<boolean>(true);
-
-  const scrubAllInjectedAds = useCallback(() => {
-    try {
-      document.querySelectorAll(
-        'script[src*="auctionr"], script[src*="heiressnicholasfitful"], script[src*="quge5"], script[src*="bancadeltempoidea"], script[src*="aarems"], script[src*="highperformanceformat"], script[src*="effectivecpmnetwork"], script[src*="adsbygoogle"], script[src*="wpadmngr"], #mooflix-monetag-multitag, #mooflix-adsterra-social'
-      ).forEach(el => {
-        try { el.remove(); } catch {}
-      });
-
-      document.querySelectorAll(
-        'iframe[src*="auctionr"], iframe[src*="quge5"], iframe[src*="bancadeltempoidea"], iframe[src*="aarems"], iframe[src*="heiressnicholasfitful"], iframe[src*="highperformanceformat"], iframe[src*="effectivecpmnetwork"], [data-zone="292947"], [id*="zone_292947"], [class*="monetag"], [id*="monetag"], [id*="socialbar"], [id*="adsterra"], [class*="adsterra"], #mooflix-isolated-monetization-layer'
-      ).forEach(el => {
-        try { el.remove(); } catch {}
-      });
-    } catch {}
-  }, []);
+  const [isAdsFreeMode] = useState<boolean>(false);
 
   useEffect(() => {
-    document.body.classList.add('ads-free-mode');
-    document.body.style.overflow = '';
-    scrubAllInjectedAds();
-    const timer = setTimeout(scrubAllInjectedAds, 200);
-    return () => clearTimeout(timer);
-  }, [scrubAllInjectedAds]);
+    try {
+      document.body.classList.remove('ads-free-mode');
+      document.body.style.overflow = '';
+    } catch {}
+  }, []);
 
   return (
     <AdBlockContext.Provider

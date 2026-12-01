@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { BLOG_POSTS, BlogPost } from '../services/blogData';
 import { ContentItem } from '../types';
-import { useAdBlock } from '../context/AdBlockContext';
+import { BannerAd, NativeRectangleAd, NativeAdRow } from './AdBanners';
 
 interface BlogsViewProps {
   initialSlug?: string | null;
@@ -120,7 +120,6 @@ export const BlogsView: React.FC<BlogsViewProps> = ({
     }
     return null;
   });
-  const { isAdsFreeMode } = useAdBlock();
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -280,13 +279,15 @@ export const BlogsView: React.FC<BlogsViewProps> = ({
           </div>
 
           {/* Cover Hero Image */}
-          <div className="w-full h-64 sm:h-96 rounded-3xl overflow-hidden mb-8 border border-white/10 shadow-2xl relative bg-black">
+          <div className="w-full h-64 sm:h-96 rounded-3xl overflow-hidden mb-6 border border-white/10 shadow-2xl relative bg-black">
             <img 
               src={activePost.coverImage} 
               alt={activePost.title} 
               className="w-full h-full object-cover"
             />
           </div>
+
+          <BannerAd className="mb-8" />
 
 
           {/* Article Formatted Content with Rich Markdown & Internal Links */}
@@ -420,9 +421,8 @@ export const BlogsView: React.FC<BlogsViewProps> = ({
 
               const allParagraphs = activePost.content.split('\n\n');
               const totalP = allParagraphs.length;
-              const ad1 = Math.max(2, Math.floor(totalP * 0.25));
-              const ad2 = Math.max(ad1 + 2, Math.floor(totalP * 0.5));
-              const ad3 = Math.max(ad2 + 2, Math.floor(totalP * 0.75));
+              const ad1 = Math.max(2, Math.floor(totalP * 0.28));
+              const ad2 = Math.max(ad1 + 3, Math.floor(totalP * 0.62));
 
               return (
                 <React.Fragment key={index}>
@@ -435,6 +435,16 @@ export const BlogsView: React.FC<BlogsViewProps> = ({
                       }
                     })}
                   </p>
+                  {index === ad1 && (
+                    <div className="my-6">
+                      <NativeRectangleAd dualOnDesktop />
+                    </div>
+                  )}
+                  {index === ad2 && (
+                    <div className="my-6">
+                      <NativeAdRow />
+                    </div>
+                  )}
                 </React.Fragment>
               );
             })}
@@ -629,9 +639,16 @@ export const BlogsView: React.FC<BlogsViewProps> = ({
                   </div>
                 </article>
 
+                {(postIdx + 1) % 6 === 0 && (
+                  <div className="col-span-1 md:col-span-2 lg:col-span-3 my-2">
+                    <NativeAdRow />
+                  </div>
+                )}
               </React.Fragment>
             ))}
           </div>
+
+          <BannerAd className="mt-6" />
         </div>
       )}
     </div>

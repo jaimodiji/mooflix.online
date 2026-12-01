@@ -37,6 +37,8 @@ import {
 } from '../services/sportsService';
 import SportMatchCard from './SportMatchCard';
 import SportStreamModal from './SportStreamModal';
+import { BannerAd, NativeRectangleAd, NativeAdRow } from './AdBanners';
+import { triggerSmartlink } from '../utils/smartlink';
 
 interface SportsViewProps {
   onExploreMovies?: () => void;
@@ -96,9 +98,9 @@ export const SportsView: React.FC<SportsViewProps> = ({
 
     try {
       const [fetchedCategories, fetchedMatches, fetchedChannels, fetchedVods] = await Promise.all([
-        fetchSportsList(),
-        fetchMatches('all', 'all'),
-        fetchLiveSportsChannels(),
+        fetchSportsList(isRefresh),
+        fetchMatches('all', 'all', isRefresh),
+        fetchLiveSportsChannels(isRefresh),
         fetchPPVVods(),
       ]);
 
@@ -246,6 +248,7 @@ export const SportsView: React.FC<SportsViewProps> = ({
 
   // Open Stream Player & synchronize browser URL to /sport/play?id=...
   const handleOpenStream = useCallback((targetMatch: APIMatch) => {
+    triggerSmartlink();
     setActiveMatch(targetMatch);
     if (typeof window !== 'undefined') {
       const playUrl = `/sport/play?id=${encodeURIComponent(targetMatch.id)}`;
@@ -500,6 +503,9 @@ export const SportsView: React.FC<SportsViewProps> = ({
           </div>
         </div>
 
+        {/* High-Visibility Adsterra Sports Leaderboard */}
+        <BannerAd className="my-2" />
+
         {/* 3. MAIN CONTENT AREA */}
         {loading ? (
           /* Loading Skeletons */
@@ -514,7 +520,7 @@ export const SportsView: React.FC<SportsViewProps> = ({
               </div>
             ))}
           </div>
-        ) : activeTab === 'vods' ? (
+        ) : (activeTab as string) === 'vods' ? (
           /* VODs / PPV REPLAYS SECTION */
           <div className="space-y-4 pt-1">
             <div className="flex items-center gap-2">
@@ -798,6 +804,9 @@ export const SportsView: React.FC<SportsViewProps> = ({
           </div>
         )}
 
+        {/* High-RPM Native + MREC Units at Bottom of Sports Hub */}
+        <NativeAdRow />
+        <NativeRectangleAd dualOnDesktop />
       </div>
 
       {/* 4. ACTIVE LIVE MATCH / STREAM POPUP MODAL (Window modal like movie/series details) */}

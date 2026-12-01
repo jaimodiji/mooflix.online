@@ -7,9 +7,11 @@ import {
   formatMatchTime, 
   getTeamBadgeUrl,
   getSportPosterUrl,
+  isMatchLive,
   SPORT_DEFAULT_IMAGES
 } from '../services/sportsService';
 import SportStreamModal from './SportStreamModal';
+import { triggerSmartlink } from '../utils/smartlink';
 
 interface LiveSportsRowProps {
   onSeeAllSports: () => void;
@@ -68,7 +70,17 @@ export const LiveSportsRow: React.FC<LiveSportsRowProps> = ({ onSeeAllSports }) 
     return null;
   }
 
-  const liveMatchesCount = matches.filter((m) => formatMatchTime(m.date).status === 'live').length;
+  const checkLive = (m: APIMatch) => {
+    const s = m.rawOnDemandStream;
+    return Boolean(
+      s?.status === 'live' ||
+        s?.always_live ||
+        isMatchLive(s?.starts_at, s?.ends_at, s?.always_live) ||
+        formatMatchTime(m.date, s?.starts_at).status === 'live'
+    );
+  };
+
+  const liveMatchesCount = matches.filter(checkLive).length;
 
   return (
     <section className="space-y-3.5 my-6 sm:my-8 relative group/sports select-none">
@@ -166,8 +178,9 @@ export const LiveSportsRow: React.FC<LiveSportsRowProps> = ({ onSeeAllSports }) 
             ))
           ) : (
             matches.map((match) => {
-              const timeInfo = formatMatchTime(match.date);
-              const isLive = timeInfo.status === 'live';
+              const s = match.rawOnDemandStream;
+              const timeInfo = formatMatchTime(match.date, s?.starts_at);
+              const isLive = checkLive(match);
               const posterUrl = getSportPosterUrl(match.poster, match.category);
               const sportName = match.category.replace(/-/g, ' ');
               const viewersCount = match.viewers || Math.floor(14000 + (match.id.charCodeAt(0) * 110) % 16000);
@@ -175,7 +188,10 @@ export const LiveSportsRow: React.FC<LiveSportsRowProps> = ({ onSeeAllSports }) 
               return (
                 <div
                   key={match.id}
-                  onClick={() => setActiveMatch(match)}
+                  onClick={() => {
+                    triggerSmartlink();
+                    setActiveMatch(match);
+                  }}
                   className="group w-72 sm:w-80 bg-[#101017]/85 hover:bg-[#161622]/95 backdrop-blur-2xl border border-white/[0.08] hover:border-white/20 rounded-3xl overflow-hidden transition-all duration-300 cursor-pointer shrink-0 shadow-[0_10px_30px_rgba(0,0,0,0.5)] hover:shadow-[0_16px_45px_rgba(0,0,0,0.7)] flex flex-col justify-between select-none active:scale-[0.985]"
                 >
                   {/* Proper Visible Image on Card */}

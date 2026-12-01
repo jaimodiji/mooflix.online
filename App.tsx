@@ -13,6 +13,9 @@ import type { StaticPageType } from './components/StaticPagesModal';
 import FloatingTelegramButton from './components/FloatingTelegramButton';
 import BookmarkNoticePopup from './components/BookmarkNoticePopup';
 import TelegramJoinModal from './components/TelegramJoinModal';
+import MonetizationLayer from './components/MonetizationLayer';
+import { BannerAd, NativeAdRow, StickyBottomAd } from './components/AdBanners';
+import { triggerSmartlink } from './utils/smartlink';
 import { MovieRowSkeleton, MovieGridSkeleton, HeroSkeleton } from './components/Skeletons';
 
 // Lazy-loaded components for ultra-fast, lightweight initial loading
@@ -28,7 +31,6 @@ const StaticPagesModal = React.lazy(() => import('./components/StaticPagesModal'
 const BlogsView = React.lazy(() => import('./components/BlogsView'));
 const SportsView = React.lazy(() => import('./components/SportsView'));
 const EmbedPlayerView = React.lazy(() => import('./components/EmbedPlayerView'));
-const EmbedShareModal = React.lazy(() => import('./components/EmbedShareModal'));
 import { 
   fetchTrending, 
   fetchTop10Movies, 
@@ -150,7 +152,6 @@ const App: React.FC = () => {
 
   const [selectedItem, setSelectedItem] = useState<ContentItem | null>(null);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const [showApiModal, setShowApiModal] = useState(false);
   const [activePlayerConfig, setActivePlayerConfig] = useState<PlayConfig | null>(null);
   const [pendingPlayerSelect, setPendingPlayerSelect] = useState<{
     item: ContentItem;
@@ -236,7 +237,7 @@ const App: React.FC = () => {
     // 0.5 Direct Clean Watch Link: /watch/:id, /watch/series/:id, /watch/series/:id/:season/:episode, /watch/tv/:id/:season/:episode
     if (firstSegment === 'watch' && Boolean(segments[1])) {
       const seg1Lower = segments[1].toLowerCase();
-      const isLegacyServerRoute = ['modiji', 'rahulji', 'cjp', 'aap', 'vidbolt', 'cinemaos', 'server1', 'server2', 'server3', 'server4', 'server5'].includes(seg1Lower) && Boolean(segments[2]);
+      const isLegacyServerRoute = ['modiji', 'rahulji', 'cjp', 'aap', 'play4u', 'cinemaos', 'server1', 'server3', 'server4'].includes(seg1Lower) && Boolean(segments[2]);
       const isTypedRoute = ['series', 'tv', 'shows', 'show', 'movie', 'movies'].includes(seg1Lower) && Boolean(segments[2]);
       const rawTarget = (isLegacyServerRoute || isTypedRoute) ? segments[2] : segments[1];
       const seasonSeg = (isLegacyServerRoute || isTypedRoute) ? segments[3] : segments[2];
@@ -360,7 +361,7 @@ const App: React.FC = () => {
     if (selectedItem) {
       const mediaSlug = selectedItem.type === 'series' ? 'series' : 'movie';
       const title = `${selectedItem.title} (${selectedItem.year || ''}) - Watch Free in Ultra HD 4K | MooFlix`;
-      const desc = (selectedItem.description || `Stream ${selectedItem.title} online in Ultra HD 4K with zero ads on MooFlix.`).slice(0, 160);
+      const desc = (selectedItem.description || `Stream ${selectedItem.title} online in Ultra HD 4K with fast multi-server streaming on MooFlix.`).slice(0, 160);
       syncMeta(title, desc, `/${mediaSlug}/${selectedItem.id}`);
 
       const schemaScriptId = 'movie-series-seo-schema';
@@ -397,28 +398,28 @@ const App: React.FC = () => {
 
       const tabSeo: Record<string, { title: string; desc: string; path: string }> = {
         home: {
-          title: 'MooFlix — Watch Free Movies, Web Series & Live Sports in 4K (Zero Ads)',
-          desc: 'Stream trending movies, web series, anime, and live sports on MooFlix in Ultra HD 4K with zero ads and automatic multi-server player failover.',
+          title: 'MooFlix — Watch Free Movies, Web Series & Live Sports in 4K',
+          desc: 'Stream trending movies, web series, anime, and live sports on MooFlix in Ultra HD 4K with automatic multi-server player failover.',
           path: '/',
         },
         movies: {
           title: 'Watch Trending Bollywood, Hollywood & South HD Movies | MooFlix',
-          desc: 'Explore trending Bollywood, Hollywood, South Indian, and Tamil/Telugu dubbed movies in Ultra HD 4K with zero ads on MooFlix.',
+          desc: 'Explore trending Bollywood, Hollywood, South Indian, and Tamil/Telugu dubbed movies in Ultra HD 4K free on MooFlix.',
           path: '/movies',
         },
         series: {
           title: 'Watch Popular Web Series, K-Dramas & TV Shows Online | MooFlix',
-          desc: 'Stream full seasons of top Hindi web series, K-Dramas, and international TV shows with automatic server failover and zero ads on MooFlix.',
+          desc: 'Stream full seasons of top Hindi web series, K-Dramas, and international TV shows with automatic server failover on MooFlix.',
           path: '/series',
         },
         anime: {
           title: 'Watch HD Anime Series & Movies Sub/Dub Online | MooFlix',
-          desc: 'Stream top Japanese Anime series and movies in 1080p HD sub and dub with zero ads on MooFlix.',
+          desc: 'Stream top Japanese Anime series and movies in 1080p HD sub and dub free on MooFlix.',
           path: '/anime',
         },
         sports: {
           title: 'Watch Live Cricket, Football & 24/7 Sports Streams Free | MooFlix',
-          desc: 'Watch live IPL, T20 Cricket, Football, F1, UFC, and 24/7 HD sports streams free with zero ads on MooFlix.',
+          desc: 'Watch live IPL, T20 Cricket, Football, F1, UFC, and 24/7 HD sports streams free on MooFlix.',
           path: '/sports',
         },
         watchlist: {
@@ -1106,7 +1107,8 @@ const App: React.FC = () => {
         config.item.tmdbId = tId;
       }
     }
-    // Direct Nxsha DL API download page redirect (Zero popups, zero ndhapi)
+    triggerSmartlink();
+    // Direct Nxsha DL API download page redirect
     const downloadUrl = getDownloadUrl(config.item, 1, config.season || 1, config.episode || 1, config.imdbId);
     try {
       window.open(downloadUrl, '_blank', 'noopener,noreferrer');
@@ -1206,7 +1208,6 @@ const App: React.FC = () => {
             activeTab={activeTab} 
             onNavigate={handleNavigate} 
             onOpenSearch={handleOpenSearch}
-            onOpenApiModal={() => setShowApiModal(true)}
           />
 
           <main className={`relative ${activeTab === 'home' ? '' : 'pt-16 sm:pt-20'}`}>
@@ -1239,6 +1240,8 @@ const App: React.FC = () => {
                   )}
                   
                   <div className="relative z-10 px-4 md:px-12 mt-2 md:mt-4">
+                    {/* Above-the-Fold Adsterra Leaderboard (728x90 Desktop / 320x50 Mobile) */}
+                    <BannerAd className="pt-2 pb-1" />
                     <div className="space-y-8 md:space-y-12 pb-12 pt-4">
                       {/* Initial Skeletons when fetching home data */}
                       {loading && trendingMovies.length === 0 && (
@@ -1349,9 +1352,11 @@ const App: React.FC = () => {
                         return (
                           <React.Fragment key={rowKey}>
                             {rowContent}
+                            {(idx === 2 || idx === 6) && <NativeAdRow />}
                           </React.Fragment>
                         );
                       })}
+                      <NativeAdRow />
                     </div>
                   </div>
                 </div>
@@ -1380,6 +1385,9 @@ const App: React.FC = () => {
                     )}
                   </div>
 
+                  {/* Top Category Leaderboard Ad */}
+                  <BannerAd className="my-4" />
+
                   {/* Grid / Skeletons */}
                   {loading && (activeTab === 'movies' ? moviesList : activeTab === 'series' ? seriesList : animeList).length === 0 ? (
                     <MovieGridSkeleton count={18} />
@@ -1404,6 +1412,7 @@ const App: React.FC = () => {
                             />
                           ))}
                       </div>
+                      <NativeAdRow className="mt-8" />
                     </div>
                   )}
 
@@ -1576,12 +1585,6 @@ const App: React.FC = () => {
               />
             )}
 
-            {/* Universal Embed Player API Generator Modal (Triggered by Header & Mobile API Buttons) */}
-            {showApiModal && (
-              <EmbedShareModal
-                onClose={() => setShowApiModal(false)}
-              />
-            )}
           </React.Suspense>
 
 
@@ -1625,6 +1628,10 @@ const App: React.FC = () => {
               </button>
             </div>
           )}
+
+          {/* Global Adsterra Social Bar, Popunder & Sticky Bottom Banner */}
+          <MonetizationLayer isPlayerActive={Boolean(activePlayerConfig)} />
+          {!activePlayerConfig && <StickyBottomAd />}
 
           {!exploreCategory && (
             <BottomNav 

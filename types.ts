@@ -82,6 +82,7 @@ export type ServerProvider =
   | 'vidly'
   | 'nxsha'
   | 'vidbolt'
+  | 'play4u'
   | 'cjp'
   | 'cinemaos';
 

@@ -5,6 +5,8 @@ import { fetchExtendedDetails } from '../services/tmdbService';
 import { DetailsModalSkeleton } from './Skeletons';
 import { SocialBacklinkShareModal } from './SocialBacklinkShareModal';
 import { getDownloadUrl } from '../utils/playerUtils';
+import { BannerAd, NativeRectangleAd } from './AdBanners';
+import { triggerSmartlink } from '../utils/smartlink';
 
 interface MovieDetailsModalProps {
   item: ContentItem;
@@ -147,6 +149,7 @@ const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
 
                   <button 
                     onClick={() => {
+                      if (!showDownloadWindow) triggerSmartlink();
                       setShowDownloadWindow(prev => !prev);
                       setShowTrailer(false);
                     }} 
@@ -292,6 +295,9 @@ const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
                 {item.description || 'No description available.'}
               </p>
 
+              {/* High-Visibility Banner Above Cast */}
+              <BannerAd className="my-2" />
+
               {/* Cast Profile Strip */}
               {details?.cast && details.cast.length > 0 && (
                 <div className="pt-4 border-t border-white/[0.06]">
@@ -315,7 +321,10 @@ const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
                 </div>
               )}
 
-              {/* More Like This with 8 Ads (2 rows of 4) */}
+              {/* High-RPM Dual MREC / Single Mobile Rectangle Before Recommendations */}
+              <NativeRectangleAd dualOnDesktop className="pt-2" />
+
+              {/* More Like This */}
               <div className="pt-4 border-t border-white/[0.06]">
                 <h3 className="text-sm font-semibold text-white mb-3">More Like This</h3>
                 {details?.recommendations && details.recommendations.length > 0 && (

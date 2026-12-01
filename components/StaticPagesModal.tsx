@@ -233,7 +233,7 @@ export const StaticPagesModal: React.FC<StaticPagesModalProps> = ({ page, onClos
 
               <h2 className="text-lg font-bold text-white">4. Local Storage Usage</h2>
               <p>
-                MooFlix uses client-side HTML5 <code>localStorage</code> strictly to remember your preferences (such as your saved Watchlist, playback progress, and Ad-Free Cinema toggle state). This data stays strictly on your local device and is never transmitted to any third party.
+                MooFlix uses client-side HTML5 <code>localStorage</code> strictly to remember your preferences (such as your saved Watchlist and playback progress). This data stays strictly on your local device and is never transmitted to any third party.
               </p>
 
               <h2 className="text-lg font-bold text-white">5. GDPR Privacy Rights (EEA & UK Users)</h2>

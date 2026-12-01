@@ -4,6 +4,8 @@ import { ContentItem, ExtendedDetails, Episode, PlayConfig } from '../types';
 import { fetchExtendedDetails, fetchEpisodes } from '../services/tmdbService';
 import { SocialBacklinkShareModal } from './SocialBacklinkShareModal';
 import { getDownloadUrl } from '../utils/playerUtils';
+import { BannerAd, NativeRectangleAd } from './AdBanners';
+import { triggerSmartlink } from '../utils/smartlink';
 
 interface SeriesDetailsModalProps {
   item: ContentItem;
@@ -288,6 +290,9 @@ const SeriesDetailsModal: React.FC<SeriesDetailsModalProps> = ({
                 {item.description || 'No description available.'}
               </p>
 
+              {/* High-Visibility Banner Above Episodes */}
+              <BannerAd className="my-2" />
+
               {/* Episodes Section - OTT Platform Style */}
               <div className="pt-4 border-t border-white/[0.08]">
                 <div className="flex items-center justify-between mb-3">
@@ -437,6 +442,7 @@ const SeriesDetailsModal: React.FC<SeriesDetailsModalProps> = ({
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   const isOpening = activeDownloadEpNumber !== ep.episodeNumber;
+                                  if (isOpening) triggerSmartlink();
                                   setActiveDownloadEpNumber(isOpening ? ep.episodeNumber : null);
                                 }}
                                 className={`px-2.5 sm:px-3 py-1 rounded-full border flex items-center gap-1.5 transition-all duration-200 cursor-pointer active:scale-95 text-[11px] sm:text-xs font-bold shadow-sm ${
@@ -515,7 +521,10 @@ const SeriesDetailsModal: React.FC<SeriesDetailsModalProps> = ({
                 </div>
               )}
 
-              {/* More Like This (Recommended Series) with 8 Ads (2 rows of 4) */}
+              {/* High-RPM Dual MREC / Single Mobile Rectangle Before Recommendations */}
+              <NativeRectangleAd dualOnDesktop className="pt-2" />
+
+              {/* More Like This (Recommended Series) */}
               <div className="pt-4 border-t border-white/[0.06]">
                 <h3 className="text-sm font-semibold text-white mb-3">More Like This</h3>
                 {details?.recommendations && details.recommendations.length > 0 && (

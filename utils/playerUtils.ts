@@ -1,9 +1,9 @@
 import { PlayConfig, ServerProvider } from '../types';
 
-export type CustomPlayerServerId = '1' | '2' | '3' | '4' | '5' | 'modiji' | 'rahulji' | 'cjp' | 'aap' | 'vidbolt';
+export type CustomPlayerServerId = '1' | '3' | '4' | 'modiji' | 'rahulji' | 'aap' | 'play4u' | 'nxsha';
 
 export interface CustomPlayerServerConfig {
-  id: '1' | '2' | '3' | '4' | '5';
+  id: '1' | '3' | '4';
   name: string;
   tag: string;
   desc: string;
@@ -14,46 +14,34 @@ export const CUSTOM_PLAYER_SERVERS: CustomPlayerServerConfig[] = [
     id: '1',
     name: 'Server 1',
     tag: 'Server 1',
-    desc: 'Fast HD Stream • Zero Ads',
-  },
-  {
-    id: '2',
-    name: 'Server 2',
-    tag: 'Server 2',
-    desc: 'Multi-Audio HD • Zero Ads',
+    desc: 'Fast HD Stream • Primary',
   },
   {
     id: '3',
-    name: 'Server 3',
-    tag: 'Server 3',
-    desc: 'Backup HD Stream • Zero Ads',
+    name: 'Backup 1',
+    tag: 'Backup 1',
+    desc: 'Play4U Dual Audio HD • Mirror 1',
   },
   {
     id: '4',
-    name: 'Server 4',
-    tag: 'Server 4',
-    desc: 'Ultra HD Mirror • Zero Ads',
-  },
-  {
-    id: '5',
-    name: 'Server 5',
-    tag: 'Server 5',
-    desc: 'VidBolt Multi-Audio HD',
+    name: 'Backup 2',
+    tag: 'Backup 2',
+    desc: 'Nxsha HD • Mirror 2',
   },
 ];
 
-export const normalizeServerNo = (provider?: ServerProvider | string | number): '1' | '2' | '3' | '4' | '5' => {
+export const normalizeServerNo = (provider?: ServerProvider | string | number): '1' | '3' | '4' => {
   const p = String(provider || '1').toLowerCase().trim();
-  if (p === '2' || p === 's2' || p === 'server 2' || p === 'rahulji' || p === 'rahul ji' || p === 'playdrive' || p === 'play4u') return '2';
-  if (p === '3' || p === 's3' || p === 'server 3' || p === 'cjp' || p === 'rozgarlelo' || p === 'modiplay') return '3';
-  if (p === '4' || p === 's4' || p === 'server 4' || p === 'aap' || p === 'nxsha') return '4';
-  if (p === '5' || p === 's5' || p === 'server 5' || p === 'vidbolt') return '5';
+  if (p === '3' || p === 's3' || p === 'server 3' || p === 'backup 1' || p === 'backup1' || p === 'rahulji' || p === 'rahul ji' || p === 'playdrive' || p === 'play4u') return '3';
+  if (p === '4' || p === 's4' || p === 'server 4' || p === 'backup 2' || p === 'backup2' || p === 'aap' || p === 'nxsha') return '4';
   return '1';
 };
 
 export const getServerDisplayName = (provider?: ServerProvider | string | number): string => {
   const num = normalizeServerNo(provider);
-  return `Server ${num}`;
+  if (num === '3') return 'Backup 1';
+  if (num === '4') return 'Backup 2';
+  return 'Server 1';
 };
 
 export const getServerSlug = (provider?: ServerProvider | string | number): string => {
@@ -65,25 +53,17 @@ export const padEpisode = (n: number | string): string => String(Math.max(1, Num
 /**
  * Universal Cinema Player URLs:
  *
- * Server 1 (Vidout Direct Native Stream - Zero Ads, Native Origin HLS CORS):
+ * Server 1 (Vidout Direct Native Stream):
  *   Movie:  https://vidout.pages.dev/movie/${tmdb}
  *   TV:     https://vidout.pages.dev/tv/${tmdb}/S${season}/E${episode}
  *
- * Server 2 (Play4U Direct IMDb Stream - Zero Ads):
+ * Server 3 (Play4U Direct IMDb Stream):
  *   Movie:  https://play4u.org/${imdb}
  *   TV:     https://play4u.org/series/${imdb}/s-${pad(season)}/ep-${pad(episode)}
  *
- * Server 3 (ModiPlay Backup Stream):
- *   Movie:  https://rozgarlelo.modiplay.xyz/embed/tmdb/movie?id=${tmdb}
- *   TV:     https://rozgarlelo.modiplay.xyz/embed/tmdb/tv?id=${tmdb}&s=${season}&e=${episode}
- *
- * Server 4 (Nxsha Stream - Zero Ads):
+ * Server 4 (Nxsha Stream - Ad-Block Sandbox + Ad-Disable Flags):
  *   Movie:  https://nxsha.space/embed/movie/${tmdb}?disable_dl_button=true&disable_app_ad=true&disable_app_ads=true&disable_ad=true&disable_ads=true&ads=0&no_ads=1&color=netflix&autoplay=true
  *   TV:     https://nxsha.space/embed/tv/${tmdb}/${season}/${episode}?disable_dl_button=true&disable_app_ad=true&disable_app_ads=true&disable_ad=true&disable_ads=true&ads=0&no_ads=1&color=netflix&autoplay=true
- *
- * Server 5 (VidBolt Multi-Audio HD Stream):
- *   Movie:  https://vidbolt.xyz/movie/${tmdb}?theme=e50914&autoPlay=true&audio=hindi
- *   TV:     https://vidbolt.xyz/tv/${tmdb}/${season}/${episode}?theme=e50914&autoPlay=true&audio=hindi
  */
 export const getEmbedUrl = (
   provider: ServerProvider | string | number = '1',
@@ -120,18 +100,12 @@ export const getEmbedUrl = (
       case '1':
         if (!tmdb) return '';
         return `https://vidout.pages.dev/tv/${encodeURIComponent(tmdb)}/S${safeSeason}/E${safeEpisode}`;
-      case '2':
+      case '3':
         if (!imdb) return '';
         return `https://play4u.org/series/${encodeURIComponent(imdb)}/s-${padEpisode(safeSeason)}/ep-${padEpisode(safeEpisode)}`;
-      case '3':
-        if (!tmdb) return '';
-        return `https://rozgarlelo.modiplay.xyz/embed/tmdb/tv?id=${encodeURIComponent(tmdb)}&s=${safeSeason}&e=${safeEpisode}`;
       case '4':
         if (!tmdb) return '';
         return `https://nxsha.space/embed/tv/${encodeURIComponent(tmdb)}/${safeSeason}/${safeEpisode}?disable_dl_button=true&disable_app_ad=true&disable_app_ads=true&disable_ad=true&disable_ads=true&ads=0&no_ads=1&color=netflix&autoplay=true`;
-      case '5':
-        if (!tmdb) return '';
-        return `https://vidbolt.xyz/tv/${encodeURIComponent(tmdb)}/${safeSeason}/${safeEpisode}?theme=e50914&autoPlay=true&audio=hindi`;
       default:
         if (!tmdb) return '';
         return `https://vidout.pages.dev/tv/${encodeURIComponent(tmdb)}/S${safeSeason}/E${safeEpisode}`;
@@ -141,18 +115,12 @@ export const getEmbedUrl = (
       case '1':
         if (!tmdb) return '';
         return `https://vidout.pages.dev/movie/${encodeURIComponent(tmdb)}`;
-      case '2':
+      case '3':
         if (!imdb) return '';
         return `https://play4u.org/${encodeURIComponent(imdb)}`;
-      case '3':
-        if (!tmdb) return '';
-        return `https://rozgarlelo.modiplay.xyz/embed/tmdb/movie?id=${encodeURIComponent(tmdb)}`;
       case '4':
         if (!tmdb) return '';
         return `https://nxsha.space/embed/movie/${encodeURIComponent(tmdb)}?disable_dl_button=true&disable_app_ad=true&disable_app_ads=true&disable_ad=true&disable_ads=true&ads=0&no_ads=1&color=netflix&autoplay=true`;
-      case '5':
-        if (!tmdb) return '';
-        return `https://vidbolt.xyz/movie/${encodeURIComponent(tmdb)}?theme=e50914&autoPlay=true&audio=hindi`;
       default:
         if (!tmdb) return '';
         return `https://vidout.pages.dev/movie/${encodeURIComponent(tmdb)}`;
