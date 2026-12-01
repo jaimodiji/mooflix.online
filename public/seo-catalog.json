@@ -775,7 +775,7 @@
       "overview": "Paris, 1830. As cholera threatens to ravage the city, a hunchback hunted for medical experiments is caught between political turmoil and impossible love.",
       "year": "2026",
       "poster": "https://image.tmdb.org/t/p/w780/taDA2WSoxxs3M4TicTX7XRZSzGP.jpg",
-      "rating": 6.4
+      "rating": 6.5
     },
     "1483525": {
       "title": "Possible Love",
@@ -975,6 +975,13 @@
     }
   },
   "series": {
+    "246": {
+      "title": "Avatar: The Last Airbender",
+      "overview": "In a war-torn world of elemental magic, a young boy reawakens to undertake a dangerous mystic quest to fulfill his destiny as the Avatar, and bring peace to the world.",
+      "year": "2005",
+      "poster": "https://image.tmdb.org/t/p/w780/yaGt4GIutpbXHsv48tWceWg6s56.jpg",
+      "rating": 8.8
+    },
     "291": {
       "title": "Coronation Street",
       "overview": "The residents of Coronation Street are ordinary, working-class people, and the show follows them through regular social and family interactions at home, in the workplace, and in their local pub, the Rovers Return Inn. Britain's longest-running soap.",
@@ -1030,6 +1037,13 @@
       "year": "2007",
       "poster": "https://image.tmdb.org/t/p/w780/vrbqaBXB8AALynQzpWz6JdCPEJS.jpg",
       "rating": 7.2
+    },
+    "1396": {
+      "title": "Breaking Bad",
+      "overview": "Walter White, a New Mexico chemistry teacher, is diagnosed with Stage III cancer and given a prognosis of only two years left to live. He becomes filled with a sense of fearlessness and an unrelenting desire to secure his family's financial future at any cost as he enters the dangerous world of drugs and crime.",
+      "year": "2008",
+      "poster": "https://image.tmdb.org/t/p/w780/anFx9aTOOYqgS3v7x3R84Kz67ly.jpg",
+      "rating": 9
     },
     "1398": {
       "title": "The Sopranos",
@@ -1619,11 +1633,25 @@
       "poster": "https://image.tmdb.org/t/p/w780/nr0r7YTn1l84KLG1iCSO5ofHTvO.jpg",
       "rating": 8.9
     },
+    "87108": {
+      "title": "Chernobyl",
+      "overview": "The true story of one of the worst man-made catastrophes in history: the catastrophic nuclear accident at Chernobyl. A tale of the brave men and women who sacrificed to save Europe from unimaginable disaster.",
+      "year": "2019",
+      "poster": "https://image.tmdb.org/t/p/w780/hlLXt2tOPT6RRnjiUmoxyG1LTFi.jpg",
+      "rating": 8.7
+    },
     "92685": {
       "title": "The Owl House",
       "overview": "Luz, a self-assured teenage human girl, accidentally stumbles upon a portal to a magical new world where she befriends a rebellious witch, Eda, and an adorably tiny warrior, King.",
       "year": "2020",
       "poster": "https://image.tmdb.org/t/p/w780/cZLxKTslrf9gzRomVy8BhaYjg7n.jpg",
+      "rating": 8.7
+    },
+    "94605": {
+      "title": "Arcane",
+      "overview": "Amid the stark discord of twin cities Piltover and Zaun, two sisters fight on rival sides of a war between magic technologies and clashing convictions.",
+      "year": "2021",
+      "poster": "https://image.tmdb.org/t/p/w780/87C0wecB8bHb1PsrKBI4kJiEkgV.jpg",
       "rating": 8.7
     },
     "94722": {
@@ -1780,6 +1808,13 @@
       "poster": "https://image.tmdb.org/t/p/w780/3K7dHJvcGy8RJNh46xZJcLmwfSJ.jpg",
       "rating": 9.2
     },
+    "209867": {
+      "title": "Frieren: Beyond Journey's End",
+      "overview": "After the party of heroes defeated the Demon King, they restored peace to the land and returned to lives of solitude. Generations pass, and the elven mage Frieren comes face to face with humanity's mortality. She takes on a new apprentice and promises to fulfill old friends' dying wishes. Can an elven mind make peace with the nature of life and death? Frieren embarks on her quest to find out.",
+      "year": "2023",
+      "poster": "https://image.tmdb.org/t/p/w780/dqZENchTd7lp5zht7BdlqM7RBhD.jpg",
+      "rating": 8.8
+    },
     "211288": {
       "title": "Tracker",
       "overview": "Lone-wolf survivalist Colter Shaw roams the country as a “reward seeker,” using his expert tracking skills to help private citizens and law enforcement solve all manner of mysteries while contending with his own fractured family.",
@@ -1794,12 +1829,26 @@
       "poster": "https://image.tmdb.org/t/p/w780/WGyAyBPncfuu8MZhLY9RtfZPM0.jpg",
       "rating": 8.2
     },
+    "214999": {
+      "title": "The Good Bad Mother",
+      "overview": "A tragic accident leaves an ambitious prosecutor with the mind of a child – forcing him and his mother to embark on a journey to heal their relationship.",
+      "year": "2023",
+      "poster": "https://image.tmdb.org/t/p/w780/m3xAWhl5Au7EYm6d2EQ26lPjuQF.jpg",
+      "rating": 8.9
+    },
     "218347": {
       "title": "Sweetpea",
       "overview": "Rhiannon Lewis doesn't make much of an impression - people walk past her in the street without a second glance. That is until she is pushed over the edge and loses control. Rhiannon's life transforms, but can she keep her killer secret?",
       "year": "2024",
       "poster": "https://image.tmdb.org/t/p/w780/A4A0juWk4ofqP6Q0TFY6CRhcCAa.jpg",
       "rating": 7.5
+    },
+    "219246": {
+      "title": "When Life Gives You Tangerines",
+      "overview": "In Jeju, a spirited girl and a steadfast boy's island story blossoms into a lifelong tale of setbacks and triumphs — proving love endures across time.",
+      "year": "2025",
+      "poster": "https://image.tmdb.org/t/p/w780/1VC3sEFxYXYDqQUCAnvWfUsYg1s.jpg",
+      "rating": 8.8
     },
     "220542": {
       "title": "The Apothecary Diaries",
@@ -1814,6 +1863,13 @@
       "year": "2026",
       "poster": "https://image.tmdb.org/t/p/w780/6spxkjxCcog8HR3cLsDVROsjz3h.jpg",
       "rating": 8.1
+    },
+    "229544": {
+      "title": "Among Us",
+      "overview": "Eccentric, monochromatic crewmates of a ship transporting junk across the galaxy must root out an Impostor in their midst before they fall victim to its villainous designs.",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/ourBbG4B1dAjfFUCzuUYEZpR101.jpg",
+      "rating": 8.9
     },
     "231620": {
       "title": "Natural High",
@@ -1835,6 +1891,13 @@
       "year": "2025",
       "poster": "https://image.tmdb.org/t/p/w780/iKL02GmejLCGBJr7XHU82vvqA1C.jpg",
       "rating": 6.9
+    },
+    "245026": {
+      "title": "Wizards Beyond Waverly Place",
+      "overview": "Justin Russo has chosen to lead a normal, mortal life with his family, Giada, Roman and Milo. But when Justin's sister Alex brings Billie to his home seeking help, Justin realizes he must dust off his magical skills to mentor the wizard-in-training while also juggling his everyday responsibilities — and safeguarding the future of the Wizard World.",
+      "year": "2024",
+      "poster": "https://image.tmdb.org/t/p/w780/5hrBpjFzIqmN9k7QxEC610gwZGw.jpg",
+      "rating": 8.8
     },
     "247718": {
       "title": "MobLand",
@@ -1864,6 +1927,13 @@
       "poster": "https://image.tmdb.org/t/p/w780/8q6BvFQuKM1Rud4E9NQDaMGy9EL.jpg",
       "rating": 6.3
     },
+    "259666": {
+      "title": "No One Will Miss Us",
+      "overview": "It's the '90s, and five losers run an illegal business at their high school. They sell homework and assignments to their classmates. The advantage is that no one ever suspects the nerds. Their business brings them money and popularity. But hormones and an unexpected death threaten to ruin everything. If the business collapses, their futures and their friendships are at risk.",
+      "year": "2024",
+      "poster": "https://image.tmdb.org/t/p/w780/jMWihiG2mY8RLJNEe1fehtQn3o6.jpg",
+      "rating": 8.8
+    },
     "259837": {
       "title": "The WONDERfools",
       "overview": "A goofy group of townies stumbles into superpowers and fights rising evil as doomsday panic grows in this wild, turn-of-the-century action comedy.",
@@ -1892,6 +1962,13 @@
       "poster": "https://image.tmdb.org/t/p/w780/g1sYAQt0OeCxzyfagSEqxUlsLnt.jpg",
       "rating": 8.7
     },
+    "273240": {
+      "title": "Off Campus",
+      "overview": "Hannah Wells tutors hockey captain Garrett Graham to win over her crush. Their deal becomes real connection as they face their pasts. Friends Logan, Dean, Tucker, and Allie navigate college life and love.",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/tcPc5ZMBO4y2BtCJMe3o2nwZb2B.jpg",
+      "rating": 8.8
+    },
     "273247": {
       "title": "The Lowdown",
       "overview": "Follow the gritty exploits of citizen journalist Lee Raybon, a self-proclaimed Tulsa \"truthstorian\" whose obsession with the truth is always getting him into trouble.",
@@ -1913,11 +1990,39 @@
       "poster": "https://image.tmdb.org/t/p/w780/iCyQc8cSSHkxUHbkvzbC77owALt.jpg",
       "rating": 7.3
     },
+    "276161": {
+      "title": "Teach You a Lesson",
+      "overview": "An inspector from the Educational Rights Protection Bureau (ERPB) who is authorized by the government to use physical intervention and unconventional methods to discipline delinquent students and reform the educational system.",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/fMECSPrTmRClSViMsXFYmiYIcWP.jpg",
+      "rating": 9.3
+    },
+    "278573": {
+      "title": "Perfect Crown",
+      "overview": "In 21st-century Korea under a constitutional monarchy, a chaebol heiress with everything but status tries to take control of her future after crossing paths with a lonely prince with nothing but his title. Together, bound by a contract marriage, they begin a class-defying romance to rewrite destiny.",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/ocXkHSslrSWMz2ZJGl5MjF6dQr3.jpg",
+      "rating": 8.9
+    },
     "279246": {
       "title": "The Remarried Empress",
       "overview": "Beloved Empress Navier rules the Eastern Empire alongside Emperor Sovieshu. But when Sovieshu falls for a runaway slave and demands a divorce, Navier will agree on one condition: that she's given approval to remarry rival Prince Heinrey of the Western Kingdom.",
       "year": "2026",
       "poster": "https://image.tmdb.org/t/p/w780/zn3IXZzGavH3qle3o3g1r32eXDy.jpg",
+      "rating": 8.8
+    },
+    "284445": {
+      "title": "Takopi's Original Sin",
+      "overview": "A Happy alien, Takopi, lands on Earth with one mission: to spread happiness! When he meets Shizuka, a lonely fourth grader, he vows to bring back her smile using his magical Happy Gadgets. But as he uncovers the pain in her life, Takopi learns that true happiness may require more than gadgets.",
+      "year": "2025",
+      "poster": "https://image.tmdb.org/t/p/w780/xPXDVhVKt0XM34ihoUVMHtLYTw8.jpg",
+      "rating": 8.8
+    },
+    "284833": {
+      "title": "Avatar: Seven Havens",
+      "overview": "In a world shattered by a devastating cataclysm, a young Earthbender discovers she's the new Avatar after Korra. But in this dangerous era, that title marks her as humanity's destroyer, not its savior. Hunted by both human and spirit enemies, she and her long-lost twin must uncover their mysterious origins and save the Seven Havens before civilization's last strongholds collapse.",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/u62d0BPqsdv2TUDifcMmoePbHPL.jpg",
       "rating": 8.8
     },
     "290826": {
@@ -1975,6 +2080,13 @@
       "year": "2026",
       "poster": "https://image.tmdb.org/t/p/w780/d5n8wccPZ9UVr4Qx8SpYvXCER4R.jpg",
       "rating": 5.6
+    },
+    "299167": {
+      "title": "Dutton Ranch",
+      "overview": "Rip Wheeler and Beth Dutton gamble everything on a new life in South Texas, but the promise of building a future far from the ghosts of Yellowstone quickly collides with brutal new realities and a rival ranch that will stop at nothing to protect its empire.",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/xsiecCxd8lkcAluw0wWwbW5CwSv.jpg",
+      "rating": 9.1
     },
     "301507": {
       "title": "Heated Rivalry",
@@ -2038,6 +2150,13 @@
       "year": "2026",
       "poster": "https://image.tmdb.org/t/p/w780/tKiA7awp9iF9gGCedaMq6uHKehT.jpg",
       "rating": 8
+    },
+    "322430": {
+      "title": "The Polygamist",
+      "overview": "Social media darling, Joyce, is the picture of marital perfection — until her cheating husband's conquests ignite a scandalous emotional meltdown.",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/vamznpYBCI9n7VhrI3mxuzff7XP.jpg",
+      "rating": 8.8
     },
     "324502": {
       "title": "Overgeared",
