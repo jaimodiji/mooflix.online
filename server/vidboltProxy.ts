@@ -128,16 +128,16 @@ function parseEmbedTarget(subpath: string): { isTv: boolean; tmdbId: string; sea
   return null;
 }
 
-function buildSandboxedFallbackUrl(subpath: string): string {
+function buildCleanFallbackUrl(subpath: string): string {
   const parsed = parseEmbedTarget(subpath);
   if (!parsed || !parsed.tmdbId) return "";
   if (parsed.isTv) {
-    return `https://vidfast.vc/tv/${encodeURIComponent(parsed.tmdbId)}/${parsed.season}/${parsed.episode}?autoPlay=true&theme=e50914&nextButton=false&autoNext=false`;
+    return `https://mapple.fun/watch/tv/${encodeURIComponent(parsed.tmdbId)}-${parsed.season}-${parsed.episode}?autoPlay=true&autoNext=false&theme=e50914`;
   }
-  return `https://vidfast.vc/movie/${encodeURIComponent(parsed.tmdbId)}?autoPlay=true&theme=e50914`;
+  return `https://mapple.fun/watch/movie/${encodeURIComponent(parsed.tmdbId)}?autoPlay=true&theme=e50914`;
 }
 
-function renderSandboxedFallbackHtml(fallbackUrl: string): string {
+function renderCleanFallbackHtml(fallbackUrl: string): string {
   const safeUrl = JSON.stringify(fallbackUrl);
   return `<!DOCTYPE html>
 <html lang="en">
@@ -154,7 +154,6 @@ function renderSandboxedFallbackHtml(fallbackUrl: string): string {
 <iframe
   id="mf-s1-frame"
   src=${safeUrl}
-  sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
   allow="accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture; web-share"
   allowfullscreen
   referrerpolicy="no-referrer"
@@ -218,7 +217,7 @@ function rewriteVidboltHtml(html: string, fallbackUrl: string): string {
       if (window.__mooflixDidFallback || !fallbackUrl) return;
       window.__mooflixDidFallback = true;
       try {
-        document.documentElement.innerHTML = '<head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}iframe{width:100%;height:100%;border:0;display:block;background:#000}</style></head><body><iframe src="' + fallbackUrl.replace(/"/g, '&quot;') + '" sandbox="allow-scripts allow-same-origin allow-forms allow-presentation" allow="accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture; web-share" allowfullscreen referrerpolicy="no-referrer" scrolling="no"></iframe></body>';
+        document.documentElement.innerHTML = '<head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}iframe{width:100%;height:100%;border:0;display:block;background:#000}</style></head><body><iframe src="' + fallbackUrl.replace(/"/g, '&quot;') + '" allow="accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture; web-share" allowfullscreen referrerpolicy="no-referrer" scrolling="no"></iframe></body>';
         window.parent.postMessage({ type: 'ready' }, '*');
       } catch (e) {}
     };
@@ -458,7 +457,7 @@ export async function handleVidboltProxy(req: Request, subpath: string): Promise
   }
 
   // HTML Embed pages (/embed/movie/:id, /embed/tv/:id/:s/:e, etc.)
-  const fallbackUrl = buildSandboxedFallbackUrl(cleanSubpath);
+  const fallbackUrl = buildCleanFallbackUrl(cleanSubpath);
   const result = await fetchFromVidbolt(
     subpathWithQuery,
     userAgent || undefined,
@@ -469,7 +468,7 @@ export async function handleVidboltProxy(req: Request, subpath: string): Promise
 
   if (!result || !result.bodyText) {
     if (fallbackUrl) {
-      return new Response(renderSandboxedFallbackHtml(fallbackUrl), {
+      return new Response(renderCleanFallbackHtml(fallbackUrl), {
         status: 200,
         headers: {
           "Content-Type": "text/html; charset=utf-8",
