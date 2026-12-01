@@ -1,4 +1,5 @@
 import { BLOG_POSTS } from "../services/blogData";
+import { checkVidboltAvailability, handleVidboltProxy } from "./vidboltProxy";
 
 const BASE_URL = "https://mooflix.online";
 const FALLBACK_TMDB_KEY = "f4c3361d4917e9f25f79f339356eb8d9";
@@ -134,39 +135,8 @@ async function handlePlayerResolve(url: URL, env: EdgeEnv): Promise<Response> {
     Accept: "text/html,application/json,*/*;q=0.8",
   };
 
-  const isValidWatchoutStreamUrl = (rawUrl: string): boolean => {
-    const clean = String(rawUrl || "").trim();
-    if (!clean || clean.toLowerCase().includes("not found")) return false;
-    if (clean.includes("#")) return true;
-    const lower = clean.toLowerCase();
-    if (lower.endsWith(".txt") && !lower.includes("/hls3/") && !lower.includes("/hls/") && !lower.includes("/play")) {
-      return false;
-    }
-    return lower.includes(".m3u8") || lower.startsWith("http");
-  };
-
-  const checkServer1 = async (): Promise<boolean | "unknown"> => {
-    if (!tmdbId) return false;
-    try {
-      if (isTv) {
-        const s1Url = `https://raw.githubusercontent.com/Watchout2025/api/refs/heads/main/hls/tv/${encodeURIComponent(tmdbId)}/S${season}.json`;
-        const r = await fetchWithTimeout(s1Url, { headers: browserHeaders }, 2500);
-        if (r.status === 404) return false;
-        if (!r.ok) return "unknown";
-        const json: any = await r.json();
-        return Boolean(json && isValidWatchoutStreamUrl(json[String(episode)]));
-      } else {
-        const s1Url = `https://raw.githubusercontent.com/Watchout2025/api/refs/heads/main/hls/movie/${encodeURIComponent(tmdbId)}`;
-        const r = await fetchWithTimeout(s1Url, { headers: browserHeaders }, 2500);
-        if (r.status === 404) return false;
-        if (!r.ok) return "unknown";
-        const txt = (await r.text()).trim();
-        return isValidWatchoutStreamUrl(txt);
-      }
-    } catch {
-      return "unknown";
-    }
-  };
+  const checkServer1 = (): Promise<boolean | "unknown"> =>
+    checkVidboltAvailability(tmdbId, isTv, season, episode);
 
   const checkServer2 = async (): Promise<boolean | "unknown"> => {
     if (!imdbId || !imdbId.startsWith("tt")) return false;
@@ -246,112 +216,14 @@ async function handlePlayerProxy(req: Request, url: URL): Promise<Response> {
   const season = Math.max(1, Number(url.searchParams.get("s") || url.searchParams.get("season")) || 1);
   const episode = Math.max(1, Number(url.searchParams.get("e") || url.searchParams.get("episode")) || 1);
 
-  const sendFailoverNoticeHtml = (reason: string) =>
-    htmlResponse(`<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>Switching Server...</title></head>
-<body style="background:#000;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
-  <div style="text-align:center;opacity:0.85;font-size:14px;">Stream unavailable on Server 1. Switching to Server 2...</div>
-  <script>
-    try { window.parent.postMessage({ type: 'MOOFLIX_PLAYER_NOT_FOUND', server: '1', reason: ${JSON.stringify(reason)} }, '*'); } catch(e){}
-  </script>
-</body></html>`);
-
   if (!tmdbId) {
-    return sendFailoverNoticeHtml("missing_tmdb_id");
+    return htmlResponse(`<!DOCTYPE html><html><head><meta charset="utf-8"></head><body style="background:#000;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><div style="text-align:center;opacity:.85;font-size:14px;">Stream unavailable on Server 1.</div></body></html>`);
   }
 
-  const virtualPath = isTv
-    ? `/tv/${encodeURIComponent(tmdbId)}/S${season}/E${episode}`
-    : `/movie/${encodeURIComponent(tmdbId)}`;
-  const upstreamUrl = `https://vidout.pages.dev${virtualPath}`;
-
-  try {
-    const upstreamRes = await fetchWithTimeout(
-      upstreamUrl,
-      {
-        headers: {
-          "User-Agent": req.headers.get("user-agent") || DEFAULT_UA,
-          Referer: "https://vidout.pages.dev/",
-          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        },
-      },
-      5000
-    );
-
-    if (!upstreamRes.ok) {
-      return sendFailoverNoticeHtml(`http_${upstreamRes.status}`);
-    }
-
-    let html = await upstreamRes.text();
-    html = html.replace(/window\.location\.replace\(\s*["']https:\/\/www\.google\.com\/?["']\s*\)/gi, "void 0");
-    html = html.replace(/location\.replace\(\s*["']https:\/\/www\.google\.com\/?["']\s*\)/gi, "void 0");
-    html = html.replace(
-      /<script[^>]*src=["'](?:https?:)?\/\/[^"']*(?:wpadmngr|magsrv|ariososhands|popads|hilltopads|onclicka|acscdn|adsterra|monetag|quge5|capitalhospitals|optimserve|auctionr|heiressnicholasfitful|highperformanceformat|effectivecpmnetwork)[^"']*["'][^>]*?>\s*<\/script>/gi,
-      "<!-- ad-removed -->"
-    );
-    html = html.replace(
-      /function\s+showFallbackPlayer\s*\([^)]*\)\s*\{/,
-      'function showFallbackPlayer(mediaType) { try { window.parent.postMessage({ type: "MOOFLIX_PLAYER_NOT_FOUND", server: "1", reason: "vidout_fallback_" + mediaType }, "*"); } catch(e) {} return; '
-    );
-
-    const injectedHead = `
-<base href="https://vidout.pages.dev/">
-<meta name="referrer" content="no-referrer">
-<script>
-  try { history.replaceState(null, '', ${JSON.stringify(virtualPath)}); } catch(e) {}
-  (function() {
-    var notified = false;
-    function notifyFailover(reason) {
-      if (notified) return;
-      notified = true;
-      try {
-        window.parent.postMessage({ type: 'MOOFLIX_PLAYER_NOT_FOUND', server: '1', reason: reason || 'not_found' }, '*');
-      } catch(e) {}
-    }
-
-    window.aclib = { runPop: function(){}, runAutoTag: function(){} };
-    window.open = function() {
-      return { close: function(){}, closed: true, focus: function(){}, blur: function(){}, postMessage: function(){}, location: { href: 'about:blank' } };
-    };
-    window.alert = function() { return null; };
-    window.confirm = function() { return true; };
-
-    window.addEventListener('DOMContentLoaded', function() {
-      var checkDomError = function() {
-        var text = (document.body && document.body.innerText ? document.body.innerText : '').toLowerCase();
-        if (/(not found|video unavailable|no stream|no sources|media not found|failed to load video|episode not found|404 error)/.test(text)) {
-          notifyFailover('dom_error_text');
-        }
-        var frames = document.querySelectorAll('iframe');
-        for (var i = 0; i < frames.length; i++) {
-          var s = (frames[i].getAttribute('src') || '').toLowerCase();
-          if (s.includes('vidy.st')) {
-            frames[i].removeAttribute('src');
-            notifyFailover('vidy_fallback_blocked');
-          }
-        }
-      };
-      var obs = new MutationObserver(checkDomError);
-      if (document.body) obs.observe(document.body, { childList: true, subtree: true, characterData: true });
-      setTimeout(checkDomError, 1500);
-      setTimeout(checkDomError, 4000);
-    });
-  })();
-</script>
-`;
-
-    if (html.includes("<head>")) {
-      html = html.replace("<head>", `<head>${injectedHead}`);
-    } else if (html.includes("<html>")) {
-      html = html.replace("<html>", `<html><head>${injectedHead}</head>`);
-    } else {
-      html = `<head>${injectedHead}</head>${html}`;
-    }
-
-    return htmlResponse(html);
-  } catch {
-    return sendFailoverNoticeHtml("upstream_timeout");
-  }
+  const targetPath = isTv
+    ? `/embed/tv/${encodeURIComponent(tmdbId)}/${season}/${episode}`
+    : `/embed/movie/${encodeURIComponent(tmdbId)}`;
+  return handleVidboltProxy(req, targetPath);
 }
 
 async function handlePlay4u(url: URL): Promise<Response> {
@@ -852,63 +724,7 @@ ${body}
   });
 }
 
-async function handleMoonflixProxy(req: Request, subpath: string): Promise<Response> {
-  if (subpath === "/main.js") {
-    const r = await fetchWithTimeout("https://player.moonflix.website/main.js?v=4", {}, 4000);
-    let code = await r.text();
-    code = code.replace("from './components/player-shell.js'", "from '/api/moonflix-player/components/player-shell.js'");
-    code = code.replace("`/player/${file}?v=19`", "`/api/moonflix-player/player/${file}?v=19`");
-    return new Response(code, {
-      status: 200,
-      headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "public, max-age=3600" },
-    });
-  }
-  if (subpath === "/components/player-shell.js") {
-    const r = await fetchWithTimeout("https://player.moonflix.website/components/player-shell.js", {}, 4000);
-    return new Response(await r.text(), {
-      status: 200,
-      headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "public, max-age=3600" },
-    });
-  }
-  if (subpath.startsWith("/player/")) {
-    const file = subpath.replace("/player/", "");
-    const r = await fetchWithTimeout(`https://player.moonflix.website/player/${file}?v=19`, {}, 4000);
-    let code = await r.text();
-    if (file === "servers.js") {
-      code = code.replace(
-        /url:\s*`https:\/\/nxsha\.space\/embed\/movie\/\$\{media\.id\}`/g,
-        "url: `https://nxsha.space/embed/movie/${media.id}?server=MbPly&sub=hi&disable_dl_button=true&color=netflix&lang=en&disable_app_ad=true&disable_app_ads=true&disable_ad=true&disable_ads=true&ads=0&no_ads=1&auto_start=true`"
-      );
-      code = code.replace(
-        /url:\s*`https:\/\/nxsha\.space\/embed\/tv\/\$\{media\.id\}\/\$\{media\.season\}\/\$\{media\.episode\}`/g,
-        "url: `https://nxsha.space/embed/tv/${media.id}/${media.season}/${media.episode}?server=MbPly&sub=hi&disable_dl_button=true&color=netflix&lang=en&disable_app_ad=true&disable_app_ads=true&disable_ad=true&disable_ads=true&ads=0&no_ads=1&auto_start=true`"
-      );
-    }
-    return new Response(code, {
-      status: 200,
-      headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "public, max-age=3600" },
-    });
-  }
 
-  const upstreamRes = await fetchWithTimeout(
-    `https://player.moonflix.website${subpath}`,
-    {
-      headers: {
-        "User-Agent": req.headers.get("user-agent") || DEFAULT_UA,
-        Referer: "https://player.moonflix.website/",
-      },
-    },
-    5000
-  );
-  if (!upstreamRes.ok) {
-    return new Response(`Failed to load player (${upstreamRes.status})`, { status: upstreamRes.status });
-  }
-  let html = await upstreamRes.text();
-  html = html.replace(/<script[^>]*ariososhands[^>]*>[\s\S]*?<\/script>/gi, "<!-- ad-removed -->");
-  html = html.replace(/\/main\.js\?v=\d+/gi, "/api/moonflix-player/main.js");
-  html = html.replace(/\/styles\.css\?v=\d+/gi, "https://player.moonflix.website/styles.css?v=7");
-  return htmlResponse(html);
-}
 
 export async function handleEdgeRequest(req: Request, env: EdgeEnv = {}): Promise<Response> {
   if (req.method === "OPTIONS") {
@@ -1026,9 +842,9 @@ export async function handleEdgeRequest(req: Request, env: EdgeEnv = {}): Promis
     return handleDownloadProxy(url);
   }
 
-  if (path.startsWith("/api/moonflix-player/")) {
-    const subpath = path.replace("/api/moonflix-player", "");
-    return handleMoonflixProxy(req, subpath);
+  if (path.startsWith("/api/vidbolt/")) {
+    const subpath = path.replace("/api/vidbolt", "");
+    return handleVidboltProxy(req, subpath);
   }
 
   if (path === "/api/rss.xml") {

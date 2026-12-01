@@ -105,13 +105,6 @@
       "poster": "https://image.tmdb.org/t/p/w780/8VG8fDNiy50H4FedGwdSVUPoaJe.jpg",
       "rating": 8.5
     },
-    "508": {
-      "title": "Love Actually",
-      "overview": "Eight very different London couples deal with their romantic lives in various loosely interrelated tales all set during a frantic month before Christmas.",
-      "year": "2003",
-      "poster": "https://image.tmdb.org/t/p/w780/7QPeVsr9rcFU9Gl90yg0gTOTpVv.jpg",
-      "rating": 7.1
-    },
     "550": {
       "title": "Fight Club",
       "overview": "A ticking-time-bomb insomniac and a slippery soap salesman channel primal male aggression into a shocking new form of therapy. Their concept catches on, with underground \"fight clubs\" forming in every town, until an eccentric gets in the way and ignites an out-of-control spiral toward oblivion.",
@@ -259,13 +252,6 @@
       "poster": "https://image.tmdb.org/t/p/w780/jtDv3lCnST0fZRvdYFwR5CVwK2x.jpg",
       "rating": 8.2
     },
-    "299536": {
-      "title": "Avengers: Infinity War",
-      "overview": "As the Avengers and their allies have continued to protect the world from threats too large for any one hero to handle, a new danger has emerged from the cosmic shadows: Thanos. A despot of intergalactic infamy, his goal is to collect all six Infinity Stones, artifacts of unimaginable power, and use them to inflict his twisted will on all of reality. Everything the Avengers have fought for has led up to this moment - the fate of Earth and existence itself has never been more uncertain.",
-      "year": "2018",
-      "poster": "https://image.tmdb.org/t/p/w780/7WsyChQLEftFiDOVTGkv3hFpyyt.jpg",
-      "rating": 8.2
-    },
     "313369": {
       "title": "La La Land",
       "overview": "Mia, an aspiring actress, serves lattes to movie stars in between auditions and Sebastian, a jazz musician, scrapes by playing cocktail party gigs in dingy bars, but as success mounts they are faced with decisions that begin to fray the fragile fabric of their love affair, and the dreams they worked so hard to maintain in each other threaten to rip them apart.",
@@ -371,6 +357,20 @@
       "poster": "https://image.tmdb.org/t/p/w780/dueFqKLvjftnELZaGYwY7xinfaI.jpg",
       "rating": 8.6
     },
+    "940009": {
+      "title": "Ray Gunn",
+      "overview": "In Metropia, a gigantic city in an alternate future as seen from 1939, private eye Raymond Gunn is drawn into a case involving aliens, murder and a multimedia star named Venus Nova.",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/rpP29aOKpHy1FhX8OZQdUICEs2j.jpg",
+      "rating": 9.5
+    },
+    "950028": {
+      "title": "The Invite",
+      "overview": "Joe and Angela's marriage is on thin ice. When they invite their enigmatic upstairs neighbors for a dinner party, the night spirals into unexpected places. Have they reignited the spark or lit the match that burns it all down?",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/b7Dr8Chzse8VagexAporUu2RtLx.jpg",
+      "rating": 7.2
+    },
     "969681": {
       "title": "Spider-Man: Brand New Day",
       "overview": "Fighting crime full-time as Spider-Man in a world that doesn't remember him—and the pressure of seeing his old friends move on without him—sparks a change in Peter Parker he may not have the power to control. But that transformation might also be the only thing that can stop a shocking new threat to the city and those he loves - a powerful villain no one can even see.",
@@ -448,12 +448,12 @@
       "poster": "https://image.tmdb.org/t/p/w780/mWN6knIVJ2o7eGwSm7mOgSCwNUc.jpg",
       "rating": 7.4
     },
-    "1131943": {
-      "title": "Madden",
-      "overview": "Chronicles John Madden's incredible journey alongside best friend and true original Al Davis—from a Super Bowl-winning partnership with the Raiders, to becoming football's most recognizable voice, to building the worldwide Madden NFL video game.",
+    "1137888": {
+      "title": "The Man with the Bag",
+      "overview": "After Santa’s magic bag is stolen, he turns to his naughty list to find Vance, a thief, to help him get it back. Along with his daughter, Santa, and a group of misfits, Vance will have to pull off the greatest heist of his life to save Christmas.",
       "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/bRa83oPFFPqaAF3wrpVWPqqfFel.jpg",
-      "rating": 6.6
+      "poster": "https://image.tmdb.org/t/p/w780/s5nq2q5tB9N0nUYsZE9LR1BuQw6.jpg",
+      "rating": 3
     },
     "1153576": {
       "title": "Street Fighter",
@@ -510,6 +510,13 @@
       "year": "2026",
       "poster": "https://image.tmdb.org/t/p/w780/tENVMxKvOkslv8kagVNdIEQ13RT.jpg",
       "rating": 5.9
+    },
+    "1248832": {
+      "title": "Digger",
+      "overview": "The most powerful man in the world embarks on a frantic mission to prove he is humanity's savior before the disaster he's unleashed destroys everything.",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/1ATXKrIPJyKNwnJ6lcG088Sa6zi.jpg",
+      "rating": 7.5
     },
     "1255833": {
       "title": "Whalefall",
@@ -593,7 +600,14 @@
       "overview": "Return to the world of Panem 24 years before Katniss Everdeen volunteers in her sister's place, commencing on the morning of the reaping of the 50th Hunger Games, also known as the Second Quarter Quell.",
       "year": "2026",
       "poster": "https://image.tmdb.org/t/p/w780/5ffVOGY3x3Sn3jovzvycJeizpks.jpg",
-      "rating": 7.6
+      "rating": 7.7
+    },
+    "1301248": {
+      "title": "2 Aile Arasında",
+      "overview": "Two families who first crossed paths amid the chaos of a wedding years ago find themselves caught up in chaos once again.",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/tRiQj2PDSbpt01O3BD7zgPFZZFn.jpg",
+      "rating": 7.8
     },
     "1311031": {
       "title": "Demon Slayer: Kimetsu no Yaiba Infinity Castle",
@@ -658,6 +672,13 @@
       "poster": "https://image.tmdb.org/t/p/w780/uS5RSCYHw9DJFZ0mMLJaPnuKNjA.jpg",
       "rating": 8.9
     },
+    "1391239": {
+      "title": "The Debut",
+      "overview": "When Mona Friedman is cast in a bit part at a small community theater, she transforms from a shy, unassuming housewife into a zealous method actor willing to do anything to protect the artistic integrity of her marginal role—even if it means waging war against the show’s domineering director.",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/qk8qWJxM9hZSbSjSoEz0LAzcoPb.jpg",
+      "rating": 7.8
+    },
     "1400336": {
       "title": "Focker In-Law",
       "overview": "Henry, son of Greg and Pam Focker, aims to marry Olivia, a strong-willed former hostage negotiator who appears to be his complete mismatch. To Greg's shock, father-in-law Jack Byrnes takes a liking to Olivia, and her unprecedented rise into his Circle of Trust sparks chaos in the family before Jack's 80th birthday party.",
@@ -700,6 +721,13 @@
       "poster": "https://image.tmdb.org/t/p/w780/2LJy4MIFK658ix4mWHYwBAS6aKv.jpg",
       "rating": 7.8
     },
+    "1421903": {
+      "title": "Werwulf",
+      "overview": "A harrowing tale of devotion, damnation and the devil within.",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/jRG1yzGvN0OC0Umon2mzLrFRVll.jpg",
+      "rating": 7.8
+    },
     "1422041": {
       "title": "LA BOLA NEGRA",
       "overview": "The intertwined lives of three men in three different eras, three lives intimately linked by sexuality and desire, pain, and legacy.",
@@ -725,7 +753,7 @@
       "title": "THE FURTHER MIS-ADVENTURES OF CLIFF BOOTH",
       "overview": "Eight years after the events of Once Upon a Time in... Hollywood, Cliff Booth returns to a changing Los Angeles. Now working as a fixer in the shadows of the Hollywood studio system, Cliff finds himself entangled in a dangerous web of secrets, crimes and betrayals that will test everything he knows about loyalty and survival.",
       "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/thX8Rs7nfgmPHfCgjoFuRovy49l.jpg",
+      "poster": "https://image.tmdb.org/t/p/w780/5jO6rhfethzH7xdWl6KCOxCNCzQ.jpg",
       "rating": 7.9
     },
     "1458300": {
@@ -755,6 +783,13 @@
       "year": "2026",
       "poster": "https://image.tmdb.org/t/p/w780/dLz9yHeLw4x4sD0WTSNi7HuK2ke.jpg",
       "rating": 7.2
+    },
+    "1492198": {
+      "title": "Artificial",
+      "overview": "In November 2023, amidst the height of a global AI boom, OpenAI co-founder Ilya Sutskever teamed with the company board to make one of the defining decisions that has drastically reshaped the company as we know it, the firing of current CEO Sam Altman. This controversial decision would lead to immense backlash, ultimately resulting in Altman's return five days later.",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/2bz0HPE8OFOqnyvl8sCdVDIg1KX.jpg",
+      "rating": 7.8
     },
     "1492566": {
       "title": "Dracula Eternal",
@@ -840,13 +875,6 @@
       "poster": "https://image.tmdb.org/t/p/w780/6H2N59jJW1hZEzn2ZdrMvJw5vNI.jpg",
       "rating": 7.5
     },
-    "1568060": {
-      "title": "Perfect Liars",
-      "overview": "Jude Derry arrives at the exclusive Tagus university with a hidden mission: to infiltrate the circle of the Cash brothers and uncover the truth about her brother's death. What begins as revenge turns into a dangerous triangle of seduction, forbidden attraction and lies, drawing her toward a truth she may not be ready to face.",
-      "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/kej8EipJOvfHUHFg5wtT7gQ6bNb.jpg",
-      "rating": 7.2
-    },
     "1584720": {
       "title": "Recep Ivedik 8: On Tab",
       "overview": "Nurullah’s coffeehouse is on the verge of closing under mounting unpaid tabs. When Recep learns that one of its biggest debtors, Hulusi, was fired and denied his retirement payment, he decides to step in. Taking Hulusi’s place, Recep becomes a security guard for the first time. His new job soon leads him into a string of funny, unexpected, and increasingly complicated adventures in every new role.",
@@ -854,12 +882,19 @@
       "poster": "https://image.tmdb.org/t/p/w780/ceBi43r8lBssQ59hFqWxzN1tJ0s.jpg",
       "rating": 7.8
     },
+    "1585239": {
+      "title": "Club Kid",
+      "overview": "A hard-partying New York City club promoter sees his whirlwind lifestyle upended by the arrival of the 10-year-old son he never knew he had.",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/o1qMU0ZB5XDX8IXJFFu3AkhOqjh.jpg",
+      "rating": 8
+    },
     "1594516": {
       "title": "Holiday Ever After: A Disney World Wish Come True",
       "overview": "After a bad blind date, Lindsey and Philip both end up at Walt Disney World Resort, where a Christmas wish takes them from never ever to ever after.",
       "year": "2026",
       "poster": "https://image.tmdb.org/t/p/w780/vqcyrYS72RVy4AVATbaiOvwR8G1.jpg",
-      "rating": 7.7
+      "rating": 7.9
     },
     "1595124": {
       "title": "Steps",
@@ -915,7 +950,7 @@
       "overview": "Looking forward to spending Christmas at home, Mickey's plans take a turn when Minnie surprises him and the gang with tickets to spend Christmas at a world-famous Ice Palace. In the morning rush to make it out the door, Mickey and Pluto are left behind and home alone. They find themselves protecting their home from two feisty villains, a raccoon and a weasel, who are after their Christmas dinner, while Minnie and the gang desperately try to make their way back home.",
       "year": "2026",
       "poster": "https://image.tmdb.org/t/p/w780/tqep7mO0VRatflWDmYLTh8iYawy.jpg",
-      "rating": 7.7
+      "rating": 8.1
     },
     "1741617": {
       "title": "Hansel & Gretel's Halloween",
@@ -940,19 +975,19 @@
     }
   },
   "series": {
-    "246": {
-      "title": "Avatar: The Last Airbender",
-      "overview": "In a war-torn world of elemental magic, a young boy reawakens to undertake a dangerous mystic quest to fulfill his destiny as the Avatar, and bring peace to the world.",
-      "year": "2005",
-      "poster": "https://image.tmdb.org/t/p/w780/yaGt4GIutpbXHsv48tWceWg6s56.jpg",
-      "rating": 8.8
-    },
     "291": {
       "title": "Coronation Street",
       "overview": "The residents of Coronation Street are ordinary, working-class people, and the show follows them through regular social and family interactions at home, in the workplace, and in their local pub, the Rovers Return Inn. Britain's longest-running soap.",
       "year": "1960",
       "poster": "https://image.tmdb.org/t/p/w780/5x1HXqYqPyYw7oc7Isu1lvVmwRP.jpg",
       "rating": 5.3
+    },
+    "387": {
+      "title": "SpongeBob SquarePants",
+      "overview": "Deep down in the Pacific Ocean in the subterranean city of Bikini Bottom lives a square yellow sponge named SpongeBob SquarePants. SpongeBob lives in a pineapple with his pet snail, Gary, loves his job as a fry cook at the Krusty Krab, and has a knack for getting into all kinds of trouble without really trying. When he's not getting on the nerves of his cranky next door neighbor Squidward, SpongeBob can usually be found smack in the middle of all sorts of strange situations with his best buddy, the simple yet lovable starfish, Patrick, or his thrill-seeking surfer-girl squirrel pal, Sandy Cheeks.",
+      "year": "1999",
+      "poster": "https://image.tmdb.org/t/p/w780/5h0EU2lqBb03dp5vtRuUHJwqzem.jpg",
+      "rating": 7.7
     },
     "456": {
       "title": "The Simpsons",
@@ -995,13 +1030,6 @@
       "year": "2007",
       "poster": "https://image.tmdb.org/t/p/w780/vrbqaBXB8AALynQzpWz6JdCPEJS.jpg",
       "rating": 7.2
-    },
-    "1396": {
-      "title": "Breaking Bad",
-      "overview": "Walter White, a New Mexico chemistry teacher, is diagnosed with Stage III cancer and given a prognosis of only two years left to live. He becomes filled with a sense of fearlessness and an unrelenting desire to secure his family's financial future at any cost as he enters the dangerous world of drugs and crime.",
-      "year": "2008",
-      "poster": "https://image.tmdb.org/t/p/w780/anFx9aTOOYqgS3v7x3R84Kz67ly.jpg",
-      "rating": 9
     },
     "1398": {
       "title": "The Sopranos",
@@ -1170,13 +1198,6 @@
       "year": "2005",
       "poster": "https://image.tmdb.org/t/p/w780/7DJKHzAi83BmQrWLrYYOqcoKfhR.jpg",
       "rating": 8.6
-    },
-    "2490": {
-      "title": "The IT Crowd",
-      "overview": "The comedic misadventures of Roy, Moss, and their grifting supervisor Jen, a 'motley crew' of IT support workers at a large corporation headed by a hotheaded yuppie.",
-      "year": "2006",
-      "poster": "https://image.tmdb.org/t/p/w780/qtxL0ZLAZN1nd0kOpcu8V32bsU4.jpg",
-      "rating": 8.2
     },
     "2661": {
       "title": "Kamen Rider",
@@ -1381,6 +1402,13 @@
       "poster": "https://image.tmdb.org/t/p/w780/fEYVJu08En9A7n0e5TTpeoSjtIm.jpg",
       "rating": 8.7
     },
+    "45789": {
+      "title": "Sturm der Liebe",
+      "overview": "These are the stories of relationships taking place in the fictional five-star hotel Fürstenhof, located in Feldkirchen-Westerham near Rosenheim with the plot revolving around members of the family room area, the hotel owners, and employees.",
+      "year": "2005",
+      "poster": "https://image.tmdb.org/t/p/w780/jfFNydakwvbeACEwSd2Gh8UWtba.jpg",
+      "rating": 6
+    },
     "45790": {
       "title": "JoJo's Bizarre Adventure",
       "overview": "Follow the intergenerational feud between the Joestar Family and various forces of evil, the most prominent of which is Dio Brando and his followers.",
@@ -1577,13 +1605,6 @@
       "poster": "https://image.tmdb.org/t/p/w780/tdsuFe0JVLqjxfptElRA9YFJcUE.jpg",
       "rating": 7.7
     },
-    "83631": {
-      "title": "What We Do in the Shadows",
-      "overview": "A documentary-style look into the daily (or rather, nightly) lives of a group of vampires in Staten Island who have “lived” together for hundreds and hundreds of years.",
-      "year": "2019",
-      "poster": "https://image.tmdb.org/t/p/w780/wa3ZQE9kLnqwN3vQ0NNjg1NPsCa.jpg",
-      "rating": 8
-    },
     "84773": {
       "title": "The Lord of the Rings: The Rings of Power",
       "overview": "Beginning in a time of relative peace, we follow an ensemble cast of characters as they confront the re-emergence of evil to Middle-earth. From the darkest depths of the Misty Mountains, to the majestic forests of Lindon, to the breathtaking island kingdom of Númenor, to the furthest reaches of the map, these kingdoms and characters will carve out legacies that live on long after they are gone.",
@@ -1598,25 +1619,11 @@
       "poster": "https://image.tmdb.org/t/p/w780/nr0r7YTn1l84KLG1iCSO5ofHTvO.jpg",
       "rating": 8.9
     },
-    "87108": {
-      "title": "Chernobyl",
-      "overview": "The true story of one of the worst man-made catastrophes in history: the catastrophic nuclear accident at Chernobyl. A tale of the brave men and women who sacrificed to save Europe from unimaginable disaster.",
-      "year": "2019",
-      "poster": "https://image.tmdb.org/t/p/w780/hlLXt2tOPT6RRnjiUmoxyG1LTFi.jpg",
-      "rating": 8.7
-    },
     "92685": {
       "title": "The Owl House",
       "overview": "Luz, a self-assured teenage human girl, accidentally stumbles upon a portal to a magical new world where she befriends a rebellious witch, Eda, and an adorably tiny warrior, King.",
       "year": "2020",
       "poster": "https://image.tmdb.org/t/p/w780/cZLxKTslrf9gzRomVy8BhaYjg7n.jpg",
-      "rating": 8.7
-    },
-    "94605": {
-      "title": "Arcane",
-      "overview": "Amid the stark discord of twin cities Piltover and Zaun, two sisters fight on rival sides of a war between magic technologies and clashing convictions.",
-      "year": "2021",
-      "poster": "https://image.tmdb.org/t/p/w780/87C0wecB8bHb1PsrKBI4kJiEkgV.jpg",
       "rating": 8.7
     },
     "94722": {
@@ -1654,13 +1661,6 @@
       "poster": "https://image.tmdb.org/t/p/w780/zofPiEpwCRYaezOncTlQwXebHFU.jpg",
       "rating": 7.3
     },
-    "108978": {
-      "title": "Reacher",
-      "overview": "Jack Reacher, a veteran military police investigator, has just recently entered civilian life. Reacher is a drifter, carrying no phone and the barest of essentials as he travels the country and explores the nation he once served.",
-      "year": "2022",
-      "poster": "https://image.tmdb.org/t/p/w780/f1VCQIG2iCyOookdgOzwtUpwWC0.jpg",
-      "rating": 8.1
-    },
     "112470": {
       "title": "Ici tout commence",
       "overview": "This television drama series is centered around the prestigious culinary school of renowned chef Auguste Armand. The show follows the lives of students and staff as they navigate the challenges and pressures of the culinary world—delving into their personal and professional lives, revealing secrets, rivalries, and complex relationships.",
@@ -1688,6 +1688,13 @@
       "year": "2024",
       "poster": "https://image.tmdb.org/t/p/w780/geCRueV3ElhRTr0xtJuEWJt6dJ1.jpg",
       "rating": 8.7
+    },
+    "130853": {
+      "title": "Bad Monkey",
+      "overview": "A detective turned restaurant inspector in Southern Florida is pulled into a world of greed and corruption after a tourist finds a severed arm while fishing. And yes, there's a monkey.",
+      "year": "2024",
+      "poster": "https://image.tmdb.org/t/p/w780/lUGG3lxIF3f2N796t4aHmxDhLK5.jpg",
+      "rating": 7.2
     },
     "136315": {
       "title": "The Bear",
@@ -1722,7 +1729,7 @@
       "overview": "Fifty years after the events of Blade Runner 2049, Los Angeles has been reborn, just not by humanity. Cora, a fugitive in a final bid to stop running, takes on one last identity: a Blade Runner. Forced to partner with Olwen, a Replicant days from dying, she hunts down a runaway hiding a truth that could collapse their fragile city.",
       "year": "2026",
       "poster": "https://image.tmdb.org/t/p/w780/d8IKBDXQvj3d6clsjqydT4xcw14.jpg",
-      "rating": 6.1
+      "rating": 6.2
     },
     "194766": {
       "title": "The Summer I Turned Pretty",
@@ -1759,13 +1766,6 @@
       "poster": "https://image.tmdb.org/t/p/w780/3bzECfllho8PphdYujLUIuhncJD.jpg",
       "rating": 5.5
     },
-    "207347": {
-      "title": "Blue Box",
-      "overview": "Taiki Inomata loves badminton, but he has a long way to go before he can reach nationals. When Taiki sees upperclassman Chinatsu Kano practicing her heart out on the girls’ basketball team, he falls for her hard. After an unexpected turn of events brings the two closer together, sports might not be the first thing on their minds anymore!",
-      "year": "2024",
-      "poster": "https://image.tmdb.org/t/p/w780/mVAWCCNBxPX3EUf9XhcFff4wW5V.jpg",
-      "rating": 7.9
-    },
     "207484": {
       "title": "Outlander: Blood of My Blood",
       "overview": "From the battlefields of World War I to the rugged Highlands of 18th century Scotland, two fated couples must defy the forces that seek to tear them apart, unfolding in surprising and unforeseen ways in this romantic saga that unfolds across time.",
@@ -1779,13 +1779,6 @@
       "year": "2026",
       "poster": "https://image.tmdb.org/t/p/w780/3K7dHJvcGy8RJNh46xZJcLmwfSJ.jpg",
       "rating": 9.2
-    },
-    "209867": {
-      "title": "Frieren: Beyond Journey's End",
-      "overview": "After the party of heroes defeated the Demon King, they restored peace to the land and returned to lives of solitude. Generations pass, and the elven mage Frieren comes face to face with humanity's mortality. She takes on a new apprentice and promises to fulfill old friends' dying wishes. Can an elven mind make peace with the nature of life and death? Frieren embarks on her quest to find out.",
-      "year": "2023",
-      "poster": "https://image.tmdb.org/t/p/w780/dqZENchTd7lp5zht7BdlqM7RBhD.jpg",
-      "rating": 8.8
     },
     "211288": {
       "title": "Tracker",
@@ -1801,13 +1794,6 @@
       "poster": "https://image.tmdb.org/t/p/w780/WGyAyBPncfuu8MZhLY9RtfZPM0.jpg",
       "rating": 8.2
     },
-    "214999": {
-      "title": "The Good Bad Mother",
-      "overview": "A tragic accident leaves an ambitious prosecutor with the mind of a child – forcing him and his mother to embark on a journey to heal their relationship.",
-      "year": "2023",
-      "poster": "https://image.tmdb.org/t/p/w780/m3xAWhl5Au7EYm6d2EQ26lPjuQF.jpg",
-      "rating": 8.9
-    },
     "218347": {
       "title": "Sweetpea",
       "overview": "Rhiannon Lewis doesn't make much of an impression - people walk past her in the street without a second glance. That is until she is pushed over the edge and loses control. Rhiannon's life transforms, but can she keep her killer secret?",
@@ -1815,12 +1801,12 @@
       "poster": "https://image.tmdb.org/t/p/w780/A4A0juWk4ofqP6Q0TFY6CRhcCAa.jpg",
       "rating": 7.5
     },
-    "219246": {
-      "title": "When Life Gives You Tangerines",
-      "overview": "In Jeju, a spirited girl and a steadfast boy's island story blossoms into a lifelong tale of setbacks and triumphs — proving love endures across time.",
-      "year": "2025",
-      "poster": "https://image.tmdb.org/t/p/w780/1VC3sEFxYXYDqQUCAnvWfUsYg1s.jpg",
-      "rating": 8.8
+    "220542": {
+      "title": "The Apothecary Diaries",
+      "overview": "Maomao lived a peaceful life with her apothecary father. Until one day, she's sold as a lowly servant to the emperor's palace. But she wasn't meant for a compliant life among royalty. So when imperial heirs fall ill, she decides to step in and find a cure! This catches the eye of Jinshi, a handsome palace official who promotes her. Now, she's making a name for herself solving medical mysteries!",
+      "year": "2023",
+      "poster": "https://image.tmdb.org/t/p/w780/sJZcy8QsOPuRPiCfoCWVB3r9Ohg.jpg",
+      "rating": 8.7
     },
     "224377": {
       "title": "Harry Potter",
@@ -1829,13 +1815,6 @@
       "poster": "https://image.tmdb.org/t/p/w780/6spxkjxCcog8HR3cLsDVROsjz3h.jpg",
       "rating": 8.1
     },
-    "229544": {
-      "title": "Among Us",
-      "overview": "Eccentric, monochromatic crewmates of a ship transporting junk across the galaxy must root out an Impostor in their midst before they fall victim to its villainous designs.",
-      "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/ourBbG4B1dAjfFUCzuUYEZpR101.jpg",
-      "rating": 8.9
-    },
     "231620": {
       "title": "Natural High",
       "overview": "Come and join Shen Teng and his friends as they step away from the bustling crowded cities and reconnect with the beautiful wild nature.",
@@ -1843,12 +1822,12 @@
       "poster": "https://image.tmdb.org/t/p/w780/oC2MuEWxnLVTyYw70XoK2HFf7nW.jpg",
       "rating": 6.7
     },
-    "243761": {
-      "title": "Good Partner",
-      "overview": "Cha Eun-kyung, a 17-year veteran divorce lawyer, faces a personal crisis when her own marriage is threatened while working alongside rookie lawyer Han Yu-ri, whose differing values lead to tension as they navigate their complex cases at Law Firm Daejung.",
-      "year": "2024",
-      "poster": "https://image.tmdb.org/t/p/w780/5I9RHQXYhEF0bLP5Waal6iQfnWq.jpg",
-      "rating": 8
+    "231801": {
+      "title": "GET JIRO",
+      "overview": "In a post-apocalyptic, near-future Los Angeles where culinary culture reigns supreme, the world's most powerful figures are chefs, and food is both currency and a demarcation of class, the mysterious sushi chef Jiro sets out on a quest for vengeance.",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/li3TH09EF6JyHPVoTvub4nPOfwU.jpg",
+      "rating": 8.9
     },
     "244447": {
       "title": "The Hunting Wives",
@@ -1857,26 +1836,12 @@
       "poster": "https://image.tmdb.org/t/p/w780/iKL02GmejLCGBJr7XHU82vvqA1C.jpg",
       "rating": 6.9
     },
-    "245026": {
-      "title": "Wizards Beyond Waverly Place",
-      "overview": "Justin Russo has chosen to lead a normal, mortal life with his family, Giada, Roman and Milo. But when Justin's sister Alex brings Billie to his home seeking help, Justin realizes he must dust off his magical skills to mentor the wizard-in-training while also juggling his everyday responsibilities — and safeguarding the future of the Wizard World.",
-      "year": "2024",
-      "poster": "https://image.tmdb.org/t/p/w780/5hrBpjFzIqmN9k7QxEC610gwZGw.jpg",
-      "rating": 8.8
-    },
     "247718": {
       "title": "MobLand",
       "overview": "Two mob families clash in a war that threatens to topple empires and lives.",
       "year": "2025",
       "poster": "https://image.tmdb.org/t/p/w780/5Xc7WpWsgflfgEMoBlf9TmWhfbH.jpg",
       "rating": 8.7
-    },
-    "248830": {
-      "title": "Stick",
-      "overview": "Pryce Cahill was headed for golf greatness when an on-course meltdown derailed his career. Now struggling to stay afloat, he goes all in to mentor Santi—a teenage phenom with immense potential—and maybe save himself.",
-      "year": "2025",
-      "poster": "https://image.tmdb.org/t/p/w780/3zkHz1s4PpukMJRs3npzbGK10iV.jpg",
-      "rating": 7.4
     },
     "250307": {
       "title": "The Pitt",
@@ -1885,19 +1850,19 @@
       "poster": "https://image.tmdb.org/t/p/w780/kvFSpESyBZMjaeOJDx7RS3P1jey.jpg",
       "rating": 8.7
     },
+    "253372": {
+      "title": "The Institute",
+      "overview": "When 14 year old genius Luke Ellis is kidnapped, he awakens at The Institute, a facility full of children who all got there the same way he did, and who are all possessed of unusual abilities. In a nearby town, haunted former police officer Tim Jamieson has come looking to start a new life, but the peace and quiet won’t last, as his story and Luke’s are destined to collide.",
+      "year": "2025",
+      "poster": "https://image.tmdb.org/t/p/w780/4MwXkOAMd9ObxdacasPFM32n9dZ.jpg",
+      "rating": 7.5
+    },
     "254630": {
       "title": "12 12 12",
       "overview": "A heist takes 12 months to plan, 12 hours to execute—and a thief not caught within 12 days won't be caught at all. Across three pulse-pounding timelines, an FBI agent and a career criminal face off in a deadly game of cat and mouse through Europe.",
       "year": "2026",
       "poster": "https://image.tmdb.org/t/p/w780/8q6BvFQuKM1Rud4E9NQDaMGy9EL.jpg",
       "rating": 6.3
-    },
-    "259666": {
-      "title": "No One Will Miss Us",
-      "overview": "It's the '90s, and five losers run an illegal business at their high school. They sell homework and assignments to their classmates. The advantage is that no one ever suspects the nerds. Their business brings them money and popularity. But hormones and an unexpected death threaten to ruin everything. If the business collapses, their futures and their friendships are at risk.",
-      "year": "2024",
-      "poster": "https://image.tmdb.org/t/p/w780/jMWihiG2mY8RLJNEe1fehtQn3o6.jpg",
-      "rating": 8.8
     },
     "259837": {
       "title": "The WONDERfools",
@@ -1927,12 +1892,12 @@
       "poster": "https://image.tmdb.org/t/p/w780/g1sYAQt0OeCxzyfagSEqxUlsLnt.jpg",
       "rating": 8.7
     },
-    "273240": {
-      "title": "Off Campus",
-      "overview": "Hannah Wells tutors hockey captain Garrett Graham to win over her crush. Their deal becomes real connection as they face their pasts. Friends Logan, Dean, Tucker, and Allie navigate college life and love.",
-      "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/tcPc5ZMBO4y2BtCJMe3o2nwZb2B.jpg",
-      "rating": 8.8
+    "273247": {
+      "title": "The Lowdown",
+      "overview": "Follow the gritty exploits of citizen journalist Lee Raybon, a self-proclaimed Tulsa \"truthstorian\" whose obsession with the truth is always getting him into trouble.",
+      "year": "2025",
+      "poster": "https://image.tmdb.org/t/p/w780/jgfHT7oLJtBDlRABiTTEp2AEret.jpg",
+      "rating": 7
     },
     "274660": {
       "title": "The Melody of Love",
@@ -1948,47 +1913,12 @@
       "poster": "https://image.tmdb.org/t/p/w780/iCyQc8cSSHkxUHbkvzbC77owALt.jpg",
       "rating": 7.3
     },
-    "276161": {
-      "title": "Teach You a Lesson",
-      "overview": "An inspector from the Educational Rights Protection Bureau (ERPB) who is authorized by the government to use physical intervention and unconventional methods to discipline delinquent students and reform the educational system.",
-      "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/fMECSPrTmRClSViMsXFYmiYIcWP.jpg",
-      "rating": 9.3
-    },
-    "278573": {
-      "title": "Perfect Crown",
-      "overview": "In 21st-century Korea under a constitutional monarchy, a chaebol heiress with everything but status tries to take control of her future after crossing paths with a lonely prince with nothing but his title. Together, bound by a contract marriage, they begin a class-defying romance to rewrite destiny.",
-      "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/ocXkHSslrSWMz2ZJGl5MjF6dQr3.jpg",
-      "rating": 8.9
-    },
     "279246": {
       "title": "The Remarried Empress",
       "overview": "Beloved Empress Navier rules the Eastern Empire alongside Emperor Sovieshu. But when Sovieshu falls for a runaway slave and demands a divorce, Navier will agree on one condition: that she's given approval to remarry rival Prince Heinrey of the Western Kingdom.",
       "year": "2026",
       "poster": "https://image.tmdb.org/t/p/w780/zn3IXZzGavH3qle3o3g1r32eXDy.jpg",
       "rating": 8.8
-    },
-    "284445": {
-      "title": "Takopi's Original Sin",
-      "overview": "A Happy alien, Takopi, lands on Earth with one mission: to spread happiness! When he meets Shizuka, a lonely fourth grader, he vows to bring back her smile using his magical Happy Gadgets. But as he uncovers the pain in her life, Takopi learns that true happiness may require more than gadgets.",
-      "year": "2025",
-      "poster": "https://image.tmdb.org/t/p/w780/xPXDVhVKt0XM34ihoUVMHtLYTw8.jpg",
-      "rating": 8.8
-    },
-    "284833": {
-      "title": "Avatar: Seven Havens",
-      "overview": "In a world shattered by a devastating cataclysm, a young Earthbender discovers she's the new Avatar after Korra. But in this dangerous era, that title marks her as humanity's destroyer, not its savior. Hunted by both human and spirit enemies, she and her long-lost twin must uncover their mysterious origins and save the Seven Havens before civilization's last strongholds collapse.",
-      "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/u62d0BPqsdv2TUDifcMmoePbHPL.jpg",
-      "rating": 8.8
-    },
-    "289560": {
-      "title": "CIA",
-      "overview": "When by-the-book FBI Special Agent Bill Goodman is loaned out to a clandestine CIA/FBI task force, he finds himself teamed up with secretive and roguish CIA case officer Colin Glass. Together they work covert operations in New York, uncovering international plots, terrorist cells, and geopolitical secrets.",
-      "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/fEXauqIabKrMPQ2lVTHKdrkrR4Z.jpg",
-      "rating": 8.3
     },
     "290826": {
       "title": "DIG",
@@ -2032,26 +1962,19 @@
       "poster": "https://image.tmdb.org/t/p/w780/b1g5Swp1QsRwrx0AoHUkZvdam1m.jpg",
       "rating": 9.1
     },
+    "293610": {
+      "title": "Doctor X: Mafia in White",
+      "overview": "In a hospital dominated by ego and corruption, an enigmatic but brilliant surgeon arrives — taking on seemingly impossible cases amid fierce opposition.",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/nDDVzQfv95PGwj9nV2fJvUrkcvU.jpg",
+      "rating": 8.5
+    },
     "294607": {
       "title": "Trinity",
-      "overview": "A heroic female naval officer becomes involved with the outwardly charismatic Secretary of Defense, only to discover that he may be at the heart of a dangerous conspiracy.",
+      "overview": "A heroic naval officer's newfound connection to the secretary of defense leads her to uncover a trail of secrets that may tie him to a global threat.",
       "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/4V1DsqIwLmEKsgfzQayDF60eRYc.jpg",
-      "rating": 5.5
-    },
-    "299167": {
-      "title": "Dutton Ranch",
-      "overview": "Rip Wheeler and Beth Dutton gamble everything on a new life in South Texas, but the promise of building a future far from the ghosts of Yellowstone quickly collides with brutal new realities and a rival ranch that will stop at nothing to protect its empire.",
-      "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/xsiecCxd8lkcAluw0wWwbW5CwSv.jpg",
-      "rating": 9.1
-    },
-    "300523": {
-      "title": "The Blue Road",
-      "overview": "Two detectives join forces when brutal murders and cryptic messages surface across borders — but the deadly truth lurks dangerously close.",
-      "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/cVbilrgtgKi7gN74KK4voyV7iDR.jpg",
-      "rating": 7.8
+      "poster": "https://image.tmdb.org/t/p/w780/d5n8wccPZ9UVr4Qx8SpYvXCER4R.jpg",
+      "rating": 5.6
     },
     "301507": {
       "title": "Heated Rivalry",
@@ -2080,13 +2003,6 @@
       "year": "2026",
       "poster": "https://image.tmdb.org/t/p/w780/c9DEtqCDZBPL9i06WmbDrcndrBy.jpg",
       "rating": 8.8
-    },
-    "307478": {
-      "title": "The Perfect Lie",
-      "overview": "After a heart-fluttering date, Joonho, a heart surgeon with a perfect smile, and Jisun, a free-spirited teacher-librarian, share a special night. The next day, they meet at a police station with completely different memories. A shocking polygraph result turns their lives upside down.",
-      "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/frvRrn3QclVP76RkBBKEmwcXEaV.jpg",
-      "rating": 7
     },
     "310209": {
       "title": "Nine to Six",
@@ -2123,18 +2039,18 @@
       "poster": "https://image.tmdb.org/t/p/w780/tKiA7awp9iF9gGCedaMq6uHKehT.jpg",
       "rating": 8
     },
-    "322430": {
-      "title": "The Polygamist",
-      "overview": "Social media darling, Joyce, is the picture of marital perfection — until her cheating husband's conquests ignite a scandalous emotional meltdown.",
+    "324502": {
+      "title": "Overgeared",
+      "overview": "Escape everyday life in SATISFY, a VR game where players earn real-world fame and fortune. One player, Grid, can't seem to catch a break in the game or in real life. That all changes when a challenging quest leads him to becoming the heir to a legendary blacksmith. His stats are reset to zero, but he's leveling up and crafting some seriously god-tier goods.",
       "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/vamznpYBCI9n7VhrI3mxuzff7XP.jpg",
-      "rating": 8.8
+      "poster": "https://image.tmdb.org/t/p/w780/94GLmulA9qVGsuo9kLpVKi01E2Z.jpg",
+      "rating": 7.9
     },
     "326247": {
       "title": "Fool Night",
       "overview": "In a sunless future where humans become plants to make oxygen, a desperate young man begins the transformation — and unearths a deep-rooted conspiracy.",
       "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/1FykcZrDyw4wZFvHndtu53tDnZ6.jpg",
+      "poster": "https://image.tmdb.org/t/p/w780/qZb0FSpnL1vJSNl742oupBOIE3Z.jpg",
       "rating": 8.8
     },
     "330613": {
@@ -2151,12 +2067,12 @@
       "poster": "https://image.tmdb.org/t/p/w780/oQUJId55qF6YZ3bhPZ12WP1c5m4.jpg",
       "rating": 7.2
     },
-    "339341": {
-      "title": "Rising Turbulence",
-      "overview": "Three years after his fiancée is presumed dead in a revenge attack, a police officer returns to investigate a series of interconnected crimes.",
+    "340862": {
+      "title": "Collect & Praise",
+      "overview": "Faith comes second to fortune as a money-hungry pastor and his unpredictable deacon scheme their way through scandal, chaos and controversy.",
       "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/m32WqMUShupPU08GCW6sHzs4Lld.jpg",
-      "rating": 9
+      "poster": "https://image.tmdb.org/t/p/w780/sv6XxYblK99shoVkPI3uMa3bA4.jpg",
+      "rating": 8.1
     }
   }
 }

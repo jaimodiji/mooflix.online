@@ -1,10 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import {
   ArrowLeft,
-  Maximize,
-  Minimize,
-  RotateCcw,
-  X,
   Tv,
 } from 'lucide-react';
 import {
@@ -32,12 +28,10 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
   const [selectedStreamIndex, setSelectedStreamIndex] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
   const [iframeKey, setIframeKey] = useState<number>(0);
-  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [isFeedMenuOpen, setIsFeedMenuOpen] = useState<boolean>(false);
 
   const ppv = match.rawPpvStream;
   const timeInfo = formatMatchTime(match.date, ppv?.starts_at);
-  const isLive = timeInfo.status === 'live' || match.rawOnDemandStream?.status === 'live';
 
   // Keep player container clean while sports stream is active
   useEffect(() => {
@@ -76,25 +70,6 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
           (window.parent as any).open = originalOpen;
         }
       } catch {}
-    };
-  }, []);
-
-  // Fullscreen sync
-  useEffect(() => {
-    const el = containerRef.current;
-    if (el && !document.fullscreenElement) {
-      el.requestFullscreen?.().then(() => {
-        setIsFullscreen(true);
-      }).catch(() => {});
-    }
-
-    const handleFullscreenChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
-    };
-
-    document.addEventListener('fullscreenchange', handleFullscreenChange);
-    return () => {
-      document.removeEventListener('fullscreenchange', handleFullscreenChange);
     };
   }, []);
 
@@ -145,18 +120,6 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     }
   }, [onClose]);
 
-  const toggleFullscreen = () => {
-    if (!document.fullscreenElement) {
-      containerRef.current?.requestFullscreen?.().then(() => {
-        setIsFullscreen(true);
-      }).catch(() => {});
-    } else {
-      document.exitFullscreen?.().then(() => {
-        setIsFullscreen(false);
-      }).catch(() => {});
-    }
-  };
-
   useEffect(() => {
     const originalOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -164,10 +127,6 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         handleClose();
-      } else if (e.key === 'f' || e.key === 'F') {
-        const target = e.target as HTMLElement;
-        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-        toggleFullscreen();
       }
     };
 
@@ -224,7 +183,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
       }}
       onClick={() => setIsFeedMenuOpen(false)}
     >
-      {/* Top Bar */}
+      {/* Top Bar: Back & Server Only */}
       <div
         className="w-full z-40 flex items-center justify-between pointer-events-none transition-all duration-200 shrink-0 border-b border-white/10"
         style={{
@@ -232,41 +191,20 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
           background: 'linear-gradient(180deg, rgba(0,0,0,0.95) 0%, rgba(10,10,14,0.85) 100%)',
         }}
       >
-        <div className="flex items-center gap-1.5 sm:gap-2.5 pointer-events-auto min-w-0">
+        <div className="flex items-center pointer-events-auto">
           <button
             type="button"
             onClick={handleClose}
             aria-label="Back to Sports"
-            title="Back"
-            className="w-8 h-8 sm:w-auto sm:px-2.5 sm:py-1 rounded-lg bg-black/60 hover:bg-white/20 active:scale-95 text-white border border-white/20 flex items-center justify-center gap-1 text-xs font-bold transition-all cursor-pointer backdrop-blur-md shadow-md shrink-0"
+            className="px-2.5 py-1.5 rounded-lg bg-black/60 hover:bg-white/20 active:scale-95 text-white border border-white/20 flex items-center justify-center gap-1.5 text-xs font-bold transition-all cursor-pointer backdrop-blur-md shadow-md shrink-0"
           >
-            <ArrowLeft size={16} />
-            <span className="hidden sm:inline">Back</span>
+            <ArrowLeft size={15} />
+            <span>Back</span>
           </button>
-
-          <div
-            className="flex items-center gap-1 font-black tracking-tight text-white cursor-pointer select-none shrink-0"
-            style={{ fontSize: 'clamp(13px, 2.4vw, 17px)' }}
-            onClick={handleClose}
-          >
-            <div>MOO<span style={{ color: '#e50914' }}>FLIX</span></div>
-          </div>
-
-          <div className="flex items-center gap-1.5 pl-1.5 sm:pl-2 border-l border-white/20 text-xs text-neutral-300 font-medium truncate max-w-[130px] sm:max-w-[200px] md:max-w-[340px]">
-            <span className="truncate text-white font-semibold text-[11px] sm:text-xs">
-              {match.title}
-            </span>
-            {isLive && (
-              <span className="hidden sm:flex px-1.5 py-0.5 rounded bg-red-600/30 text-red-400 font-bold text-[9px] border border-red-500/40 uppercase tracking-wide items-center gap-1 shrink-0">
-                <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
-                <span>Live</span>
-              </span>
-            )}
-          </div>
         </div>
 
-        {/* Right: Server Switcher, Reload, Fullscreen & Close */}
-        <div className="flex items-center gap-1 sm:gap-1.5 pointer-events-auto shrink-0">
+        {/* Right: Server Switcher */}
+        <div className="flex items-center pointer-events-auto shrink-0">
           {streams.length > 0 && (
             <div className="relative">
               <button
@@ -347,49 +285,12 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
               )}
             </div>
           )}
-
-          <button
-            type="button"
-            onClick={() => {
-              setLoading(true);
-              setIframeKey((k) => k + 1);
-            }}
-            aria-label="Reload Stream"
-            title="Reload Stream"
-            className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-black/60 hover:bg-white/20 active:scale-95 text-white border border-white/20 flex items-center justify-center transition-all cursor-pointer backdrop-blur-md"
-          >
-            <RotateCcw size={13} />
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleFullscreen}
-            aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
-            title={isFullscreen ? 'Exit Fullscreen (F)' : 'Fullscreen (F)'}
-            className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-black/60 hover:bg-white/20 active:scale-95 text-white border border-white/20 flex items-center justify-center transition-all cursor-pointer backdrop-blur-md"
-          >
-            {isFullscreen ? <Minimize size={13} /> : <Maximize size={13} />}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleClose}
-            aria-label="Close Stream Player"
-            title="Close"
-            className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-[#e50914] hover:bg-[#f40612] active:scale-95 text-white border border-white/20 flex items-center justify-center transition-all cursor-pointer shadow-md"
-          >
-            <X size={14} />
-          </button>
         </div>
       </div>
 
       {/* Main Player Area */}
-      <div className="relative w-full flex-1 flex flex-col md:flex-row items-center justify-center overflow-hidden bg-black">
-        <div
-          className={`relative w-full bg-black flex items-center justify-center ${
-            isFullscreen ? 'h-full' : 'aspect-video md:h-full md:aspect-auto max-h-[100vh]'
-          }`}
-        >
+      <div className="relative w-full flex-1 flex items-center justify-center overflow-hidden bg-black">
+        <div className="relative w-full aspect-video md:h-full md:aspect-auto max-h-[100vh] bg-black flex items-center justify-center">
           {loading && (
             <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black gap-2 text-white pointer-events-none p-4">
               <div className="w-8 h-8 sm:w-10 sm:h-10 border-3 border-white/20 border-t-[#e50914] rounded-full animate-spin" />
@@ -428,79 +329,6 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
             </div>
           )}
         </div>
-
-        {/* Mobile Portrait Controls Bar */}
-        {!isFullscreen && (
-          <div className="md:hidden w-full bg-neutral-950/95 border-t border-white/10 p-3 flex flex-col gap-2.5 overflow-y-auto max-h-[38vh]">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse shrink-0" />
-                <span className="text-xs font-bold text-white truncate">{match.title}</span>
-              </div>
-              <span className="text-[10px] font-mono text-neutral-400 bg-white/10 px-1.5 py-0.5 rounded shrink-0">
-                {match.category || 'Live Arena'}
-              </span>
-            </div>
-
-            {streams.length > 1 && (
-              <div className="flex flex-col gap-1">
-                <div className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider">
-                  Available Servers ({streams.length}):
-                </div>
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
-                  {streams.map((s, idx) => {
-                    const isSelected = selectedStreamIndex === idx;
-                    return (
-                      <button
-                        key={`quick-server-${idx}`}
-                        type="button"
-                        onClick={() => {
-                          setSelectedStreamIndex(idx);
-                          setLoading(true);
-                          setIframeKey((k) => k + 1);
-                        }}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold shrink-0 flex items-center gap-1.5 transition-all cursor-pointer ${
-                          isSelected
-                            ? 'bg-[#e50914] text-white shadow-md shadow-red-900/40 ring-1 ring-red-400/50'
-                            : 'bg-white/10 text-neutral-300 hover:bg-white/15'
-                        }`}
-                      >
-                        <Tv size={11} />
-                        <span>Server {idx + 1}</span>
-                        <span className={`text-[9px] px-1 py-0.2 rounded font-mono ${isSelected ? 'bg-black/30' : 'bg-black/20 text-neutral-400'}`}>
-                          {s.hd ? 'HD' : 'SD'}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            <div className="flex items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={toggleFullscreen}
-                className="flex-1 py-2 px-3 rounded-xl bg-white/10 hover:bg-white/15 active:scale-98 text-white font-bold text-xs flex items-center justify-center gap-2 border border-white/10 transition-all cursor-pointer"
-              >
-                <Maximize size={13} />
-                <span>Tap for Fullscreen Cinema</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setLoading(true);
-                  setIframeKey((k) => k + 1);
-                }}
-                className="py-2 px-3 rounded-xl bg-white/10 hover:bg-white/15 active:scale-98 text-white font-bold text-xs flex items-center justify-center gap-1.5 border border-white/10 transition-all cursor-pointer"
-                title="Reload"
-              >
-                <RotateCcw size={13} />
-                <span>Reload</span>
-              </button>
-            </div>
-          </div>
-        )}
       </div>
     </div>
   );

@@ -17,7 +17,7 @@ interface EmbedPlayerViewProps {
 type ServerKey = '1' | '3' | '4';
 
 const SERVERS: { id: ServerKey; name: string; tag: string }[] = [
-  { id: '1', name: 'Server 1', tag: 'Main Server • Fast HD' },
+  { id: '1', name: 'Server 1', tag: 'VidBolt • Fast HD' },
   { id: '3', name: 'Backup 1', tag: 'Play4U • Dual Audio' },
   { id: '4', name: 'Backup 2', tag: 'Nxsha • Fast HD Mirror' },
 ];
@@ -151,6 +151,10 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
         data.event === 'playing' ||
         data.event === 'play' ||
         data.event === 'ready' ||
+        data.type === 'ready' ||
+        data.type === 'play' ||
+        data.type === 'playing' ||
+        data.type === 'timeupdate' ||
         data.type === 'PLAYER_EVENT' ||
         data.type === 'MEDIA_DATA'
       ) {
@@ -308,7 +312,7 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
                 display: 'block',
               }}
               sandbox={
-                currentServer === '1' || currentServer === '4'
+                currentServer === '4'
                   ? 'allow-scripts allow-same-origin allow-forms allow-presentation'
                   : undefined
               }
