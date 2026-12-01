@@ -213,7 +213,7 @@ async function handlePlayerResolve(url: URL, env: EdgeEnv): Promise<Response> {
 
   const [s1, s2, s4] = await Promise.all([checkServer1(), checkServer2(), checkServer4()]);
 
-  let recommendedServer: "1" | "2" | "3" | "4" = "1";
+  let recommendedServer: "1" | "2" | "3" | "4" | "5" = "1";
   if (s1 === true) {
     recommendedServer = "1";
   } else if (s1 === false) {
@@ -230,6 +230,7 @@ async function handlePlayerResolve(url: URL, env: EdgeEnv): Promise<Response> {
         "2": s2,
         "3": "unknown" as const,
         "4": s4,
+        "5": "unknown" as const,
       },
       recommendedServer,
     },

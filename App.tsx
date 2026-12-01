@@ -236,7 +236,7 @@ const App: React.FC = () => {
     // 0.5 Direct Clean Watch Link: /watch/:id, /watch/series/:id, /watch/series/:id/:season/:episode, /watch/tv/:id/:season/:episode
     if (firstSegment === 'watch' && Boolean(segments[1])) {
       const seg1Lower = segments[1].toLowerCase();
-      const isLegacyServerRoute = ['modiji', 'rahulji', 'cjp', 'aap', 'cinemaos', 'server1', 'server2', 'server3', 'server4'].includes(seg1Lower) && Boolean(segments[2]);
+      const isLegacyServerRoute = ['modiji', 'rahulji', 'cjp', 'aap', 'vidbolt', 'cinemaos', 'server1', 'server2', 'server3', 'server4', 'server5'].includes(seg1Lower) && Boolean(segments[2]);
       const isTypedRoute = ['series', 'tv', 'shows', 'show', 'movie', 'movies'].includes(seg1Lower) && Boolean(segments[2]);
       const rawTarget = (isLegacyServerRoute || isTypedRoute) ? segments[2] : segments[1];
       const seasonSeg = (isLegacyServerRoute || isTypedRoute) ? segments[3] : segments[2];

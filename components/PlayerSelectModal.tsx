@@ -50,6 +50,12 @@ export const PlayerSelectModal: React.FC<PlayerSelectModalProps> = ({
       tag: 'Ultra HD Reserve Mirror',
       badge: 'Reserve',
     },
+    {
+      id: '5' as ServerProvider,
+      name: 'Server 5',
+      tag: 'Multi-Audio HD (Hindi/Eng)',
+      badge: 'VidBolt',
+    },
   ];
 
   return (

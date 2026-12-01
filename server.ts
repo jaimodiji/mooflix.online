@@ -657,12 +657,13 @@ app.get("/api/player/resolve", async (req, res) => {
     "2": s2,
     "3": "unknown" as const,
     "4": s4,
+    "5": "unknown" as const,
   };
 
-  // Determine recommended server strictly in 1 -> 2 -> 3 -> 4 failover order:
+  // Determine recommended server strictly in 1 -> 2 -> 3 -> 4 -> 5 failover order:
   // If Server 1 has confirmed stream (or uncertain), prefer it unless confirmed false.
-  // If Server 1 is false, try Server 2 (if confirmed true), else Server 3 (always loadable via browser Cloudflare challenge), else Server 4.
-  let recommendedServer: "1" | "2" | "3" | "4" = "1";
+  // If Server 1 is false, try Server 2 (if confirmed true), else Server 3 (always loadable via browser Cloudflare challenge), else Server 4/5.
+  let recommendedServer: "1" | "2" | "3" | "4" | "5" = "1";
   if (s1 === true) {
     recommendedServer = "1";
   } else if (s1 === false) {

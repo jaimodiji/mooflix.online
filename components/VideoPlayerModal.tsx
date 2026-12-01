@@ -24,7 +24,7 @@ interface VideoPlayerModalProps {
   onEpisodeChange?: (season: number, episode: number) => void;
 }
 
-type ServerKey = '1' | '2' | '3' | '4';
+type ServerKey = '1' | '2' | '3' | '4' | '5';
 type AvailabilityMap = Record<ServerKey, boolean | 'unknown'>;
 
 const SERVERS: { id: ServerKey; name: string; tag: string; label: string }[] = [
@@ -32,9 +32,10 @@ const SERVERS: { id: ServerKey; name: string; tag: string; label: string }[] = [
   { id: '2', name: 'Server 2', tag: 'Multi-Audio HD • Zero Ads', label: 'S2' },
   { id: '3', name: 'Server 3', tag: 'Backup HD • Zero Ads', label: 'S3' },
   { id: '4', name: 'Server 4', tag: 'Ultra HD Mirror • Zero Ads', label: 'S4' },
+  { id: '5', name: 'Server 5', tag: 'VidBolt Multi-Audio HD', label: 'S5' },
 ];
 
-const SERVER_ORDER: ServerKey[] = ['1', '2', '3', '4'];
+const SERVER_ORDER: ServerKey[] = ['1', '2', '3', '4', '5'];
 
 function extractInitialTmdb(item: ContentItem): string {
   const raw =
@@ -52,6 +53,18 @@ function extractInitialImdb(item: ContentItem, initialImdbId?: string | null): s
   if (item.imdbId && String(item.imdbId).startsWith('tt')) return String(item.imdbId).trim();
   if (typeof item.id === 'string' && item.id.startsWith('tt')) return item.id.trim();
   return '';
+}
+
+function detectHostSandbox(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.top === window) return false;
+  try {
+    if (window.self.origin === 'null') return true;
+    document.domain = document.domain;
+    return false;
+  } catch (e: any) {
+    return Boolean(e && e.name === 'SecurityError');
+  }
 }
 
 export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
@@ -78,11 +91,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [isResolving, setIsResolving] = useState<boolean>(true);
   const [iframeKey, setIframeKey] = useState<number>(0);
   const [failoverNotice, setFailoverNotice] = useState<string | null>(null);
+  const [isHostSandboxed] = useState<boolean>(() => detectHostSandbox());
   const [availability, setAvailability] = useState<AvailabilityMap>({
     '1': 'unknown',
     '2': 'unknown',
     '3': 'unknown',
     '4': 'unknown',
+    '5': 'unknown',
   });
 
   const [resolvedTmdbId, setResolvedTmdbId] = useState<string>(() => extractInitialTmdb(initialItem));
@@ -252,10 +267,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     [availability]
   );
 
-  // Auto-switch server if loading lasts more than 10 seconds
+  // Auto-switch server if loading lasts more than 10 seconds (respect manual server picks by revealing iframe)
   useEffect(() => {
     if (!loading && !isResolving) return;
     const timeoutId = setTimeout(() => {
+      if (manualOverrideRef.current && !isResolving) {
+        setLoading(false);
+        return;
+      }
       advanceToNextServer(currentServer, 'timeout');
     }, 10000);
     return () => clearTimeout(timeoutId);
@@ -652,8 +671,44 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               allowFullScreen
               scrolling="no"
               referrerPolicy="no-referrer-when-downgrade"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture; web-share"
             />
+          )}
+
+          {isHostSandboxed && currentServer === '5' && !isResolving && (
+            <div className="absolute inset-0 z-30 bg-black/92 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center">
+              <div className="max-w-md rounded-2xl bg-[#141419] border border-white/15 p-6 shadow-2xl space-y-3">
+                <h3 className="text-base sm:text-lg font-bold text-white">
+                  Server 5 (VidBolt) Sandboxed Preview Block
+                </h3>
+                <p className="text-xs sm:text-sm text-neutral-300 leading-relaxed">
+                  VidBolt blocks playback inside sandboxed preview iframes. It works normally on your live site (<span className="text-white font-semibold">mooflix.online</span>) or in a direct browser tab.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectServer('1')}
+                    className="px-4 py-2 rounded-lg bg-[#e50914] hover:bg-[#f40612] text-white text-xs font-bold cursor-pointer"
+                  >
+                    Switch to Server 1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectServer('2')}
+                    className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Switch to Server 2
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectServer('4')}
+                    className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Switch to Server 4
+                  </button>
+                </div>
+              </div>
+            </div>
           )}
         </div>
       </div>
