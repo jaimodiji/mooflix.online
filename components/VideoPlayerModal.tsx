@@ -114,15 +114,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     };
   }, []);
 
-  // Resolve TMDB / IMDb IDs without ever changing the selected server automatically
+  // Resolve TMDB / IMDb IDs without blocking Server 1 when TMDB ID is already present
   useEffect(() => {
     let isMounted = true;
-    setIsResolving(true);
-    setLoading(true);
-    setServerError(null);
-
     const tmdbQuery = resolvedTmdbId || (!String(activeItem.id).startsWith('tt') ? String(activeItem.id) : '');
     const imdbQuery = resolvedImdbId || (String(activeItem.id).startsWith('tt') ? String(activeItem.id) : '');
+
+    const hasImmediateId = currentServer === '3' ? Boolean(imdbQuery) : Boolean(tmdbQuery);
+    setIsResolving(!hasImmediateId);
+    setLoading(true);
+    setServerError(null);
 
     async function resolveStreamAndIds() {
       try {
@@ -169,11 +170,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       if (isMounted) setIsResolving(false);
     }
 
-    resolveStreamAndIds();
+    if (!tmdbQuery || !imdbQuery) {
+      resolveStreamAndIds();
+    } else {
+      setIsResolving(false);
+    }
     return () => {
       isMounted = false;
     };
-  }, [activeItem.id, isTv, season, episode]);
+  }, [activeItem.id, isTv, season, episode, currentServer]);
 
   // Clear loading spinner if iframe doesn't trigger onLoad quickly (without switching server)
   useEffect(() => {
