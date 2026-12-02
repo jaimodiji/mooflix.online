@@ -166,7 +166,7 @@ export const ContinueWatchingRow: React.FC<ContinueWatchingRowProps> = ({
                     </div>
 
                     {/* Bottom Info */}
-                    <div className="absolute bottom-0 left-0 right-0 p-2.5 pb-3 z-10 pointer-events-none">
+                    <div className="absolute bottom-0 left-0 right-0 p-2.5 z-10 pointer-events-none">
                       <h3 className="text-white text-xs md:text-sm font-semibold truncate leading-tight group-hover:text-red-400 transition-colors">
                         {item.title}
                       </h3>
@@ -179,16 +179,6 @@ export const ContinueWatchingRow: React.FC<ContinueWatchingRowProps> = ({
                         </span>
                       </div>
                     </div>
-
-                    {/* Real Watch Progress Bar */}
-                    {item.progress > 0 && (
-                      <div className="absolute bottom-0 left-0 right-0 h-1 bg-white/20 z-20 pointer-events-none">
-                        <div
-                          className="h-full bg-[#e50914] transition-all duration-300"
-                          style={{ width: `${Math.min(100, Math.max(2, item.progress))}%` }}
-                        />
-                      </div>
-                    )}
                   </div>
                 </div>
               </div>
