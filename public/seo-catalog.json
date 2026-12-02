@@ -455,13 +455,6 @@
       "poster": "https://image.tmdb.org/t/p/w780/oKsS2mUf87ClNjrruq8s0aXrDSb.jpg",
       "rating": 7.2
     },
-    "1101383": {
-      "title": "The End of Oak Street",
-      "overview": "After a mysterious cosmic event rips Oak Street from suburbia and transports their neighborhood to someplace unknown, the Platt family soon discovers that their very survival depends on them sticking together as they navigate their now unrecognizable surroundings.",
-      "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/7DmtuAK5gYGlMFA45Oxkl1bEpIC.jpg",
-      "rating": 7
-    },
     "1101412": {
       "title": "Fall 2: Deadpoint",
       "overview": "On a perilous climb across Thailand's Mount Kwan, two climbers become trapped thousands of feet above the ground, where vertigo-inducing heights, sheer exposure, and impossible odds turn every moment into a fight for survival.",
@@ -630,6 +623,13 @@
       "poster": "https://image.tmdb.org/t/p/w780/5ffVOGY3x3Sn3jovzvycJeizpks.jpg",
       "rating": 7.7
     },
+    "1302904": {
+      "title": "Practical Magic 2",
+      "overview": "The Owens sisters must confront the dark curse that threatens to unravel their family once and for all.",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/ogwQOLbCfncjvBhFb5l0OmQH8KC.jpg",
+      "rating": 7.2
+    },
     "1311031": {
       "title": "Demon Slayer: Kimetsu no Yaiba Infinity Castle",
       "overview": "The Demon Slayer Corps are drawn into the Infinity Castle, where Tanjiro, Nezuko, and the Hashira face terrifying Upper Rank demons in a desperate fight as the final battle against Muzan Kibutsuji begins.",
@@ -677,6 +677,13 @@
       "overview": "Two brothers become entangled in a scheme that turns out to be too good to be true. As they try to navigate their way through the dangerous world of the Russian mafia, family bonds begin to fray with life-altering consequences.",
       "year": "2026",
       "poster": "https://image.tmdb.org/t/p/w780/p6oLmq5KmuWY6uRXBQBL2q30jia.jpg",
+      "rating": 7.2
+    },
+    "1384216": {
+      "title": "The Dog Stars",
+      "overview": "After the world's population has been ravaged by a pandemic, a man lives a lonesome existence in a Colorado airplane hangar with his dog and a dour gunman he has befriended. When a mysterious transmission comes through on the radio while he’s flying his old Cessna, it sparks a hunt for the provenance of the sound.",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/5O616X9vmRzQdB68PHzBewPittd.jpg",
       "rating": 7.2
     },
     "1391021": {
@@ -868,13 +875,6 @@
       "poster": "https://image.tmdb.org/t/p/w780/6H2N59jJW1hZEzn2ZdrMvJw5vNI.jpg",
       "rating": 7.5
     },
-    "1568060": {
-      "title": "Perfect Liars",
-      "overview": "Jude Derry arrives at the exclusive Tagus university with a hidden mission: to infiltrate the circle of the Cash brothers and uncover the truth about her brother's death. What begins as revenge turns into a dangerous triangle of seduction, forbidden attraction and lies, drawing her toward a truth she may not be ready to face.",
-      "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/kej8EipJOvfHUHFg5wtT7gQ6bNb.jpg",
-      "rating": 7.2
-    },
     "1584720": {
       "title": "Recep Ivedik 8: On Tab",
       "overview": "Nurullah’s coffeehouse is on the verge of closing under mounting unpaid tabs. When Recep learns that one of its biggest debtors, Hulusi, was fired and denied his retirement payment, he decides to step in. Taking Hulusi’s place, Recep becomes a security guard for the first time. His new job soon leads him into a string of funny, unexpected, and increasingly complicated adventures in every new role.",
@@ -945,12 +945,12 @@
       "poster": "https://image.tmdb.org/t/p/w780/j0CIVzeR7hRAPBPGR54qDZoOQpp.jpg",
       "rating": 8.8
     },
-    "1715686": {
-      "title": "Mickey's Home Alone",
-      "overview": "Looking forward to spending Christmas at home, Mickey's plans take a turn when Minnie surprises him and the gang with tickets to spend Christmas at a world-famous Ice Palace. In the morning rush to make it out the door, Mickey and Pluto are left behind and home alone. They find themselves protecting their home from two feisty villains, a raccoon and a weasel, who are after their Christmas dinner, while Minnie and the gang desperately try to make their way back home.",
+    "1643567": {
+      "title": "Ghosts: The Possession of Button House",
+      "overview": "It's a matter of life and death for Alison, Mike, Mia and the Ghosts.",
       "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/tqep7mO0VRatflWDmYLTh8iYawy.jpg",
-      "rating": 8.6
+      "poster": "https://image.tmdb.org/t/p/w780/2gpk2qdgMGCvju44Lp04rTBT86G.jpg",
+      "rating": 7.3
     },
     "1741617": {
       "title": "Hansel & Gretel's Halloween",
@@ -1654,26 +1654,12 @@
       "poster": "https://image.tmdb.org/t/p/w780/h6Z2oogE4mJk2uffdtIlLhb0EHx.jpg",
       "rating": 7.7
     },
-    "97546": {
-      "title": "Ted Lasso",
-      "overview": "Ted Lasso, an American football coach, moves to England when he's hired to manage a soccer team—despite having no experience. With cynical players and a doubtful town, will he get them to see the Ted Lasso Way?",
-      "year": "2020",
-      "poster": "https://image.tmdb.org/t/p/w780/uRHsiw1wLxPHFXkkv4Ix1s0O6f4.jpg",
-      "rating": 8.4
-    },
     "103540": {
       "title": "Percy Jackson and the Olympians",
       "overview": "Percy Jackson is on a dangerous quest. Outrunning monsters and outwitting gods, he must journey across America to return Zeus's master bolt and stop an all-out war. With the help of his friends Annabeth and Grover, Percy's journey will lead him closer to the answers he seeks: how to fit into a world where he feels out of place, and who he's destined to be.",
       "year": "2023",
       "poster": "https://image.tmdb.org/t/p/w780/zofPiEpwCRYaezOncTlQwXebHFU.jpg",
       "rating": 7.3
-    },
-    "106449": {
-      "title": "A Record of a Mortal's Journey to Immortality",
-      "overview": "A poor and ordinary boy from a village joins a minor sect in Jiang Hu and becomes an Unofficial Disciple by chance. How will Han Li, a commoner by birth, establish a foothold for himself in his sect? With his mediocre aptitude, he must successfully traverse the treacherous path of cultivation and avoid the notice of those who may do him harm. This is a story of an ordinary mortal who, against all odds, clashes with devilish demons and ancient celestials in order to find his own path towards immortality.",
-      "year": "2020",
-      "poster": "https://image.tmdb.org/t/p/w780/rXX12X3Lx7jmlvfUc3glIwJVLCH.jpg",
-      "rating": 8.5
     },
     "112470": {
       "title": "Ici tout commence",
@@ -1794,13 +1780,6 @@
       "poster": "https://image.tmdb.org/t/p/w780/1pGBdq4ssO2p5H2WFMlADH6pwZ6.jpg",
       "rating": 8.7
     },
-    "208921": {
-      "title": "Rivals",
-      "overview": "It is 1986 and Britain is booming. \"Rivals\" dives headfirst into the cutthroat world of TV where hair-dos are big and ambitions are even bigger. Deals are brokered in boardrooms, as well as bedrooms. Nobody can be sure who will come out on top. With every man and woman out only for themselves, can true love really blossom?",
-      "year": "2024",
-      "poster": "https://image.tmdb.org/t/p/w780/3p9t1KDo5iXAn1zsSPn8sdtakWs.jpg",
-      "rating": 7.5
-    },
     "208929": {
       "title": "Blue Planet III",
       "overview": "The third series of this nature documentary uses the very latest in underwater filming techniques to reveal brand new and untold stories from magical underwater worlds focusing on five major underwater habitats: the tropical seas, temperate seas, polar seas, high seas and deep seas. Venture deeper beneath the waves. David Attenborough reveals ocean life more surprising, more intelligent and more precious than we ever realised.",
@@ -1899,6 +1878,13 @@
       "poster": "https://image.tmdb.org/t/p/w780/5Xc7WpWsgflfgEMoBlf9TmWhfbH.jpg",
       "rating": 8.7
     },
+    "248830": {
+      "title": "Stick",
+      "overview": "Pryce Cahill was headed for golf greatness when an on-course meltdown derailed his career. Now struggling to stay afloat, he goes all in to mentor Santi—a teenage phenom with immense potential—and maybe save himself.",
+      "year": "2025",
+      "poster": "https://image.tmdb.org/t/p/w780/3zkHz1s4PpukMJRs3npzbGK10iV.jpg",
+      "rating": 7.4
+    },
     "250307": {
       "title": "The Pitt",
       "overview": "The staff of Pittsburgh's Trauma Medical Center work around the clock to save lives in an overcrowded and underfunded emergency department.",
@@ -1912,6 +1898,13 @@
       "year": "2026",
       "poster": "https://image.tmdb.org/t/p/w780/8q6BvFQuKM1Rud4E9NQDaMGy9EL.jpg",
       "rating": 6.3
+    },
+    "258742": {
+      "title": "All's Fair",
+      "overview": "A team of female divorce attorneys leave a male-dominated firm to open their own powerhouse practice. Fierce, brilliant, and emotionally complicated, they navigate high-stakes breakups, scandalous secrets, and shifting allegiances—both in the courtroom and within their own ranks. In a world where money talks and love is a battleground, these women don't just play the game—they change it.",
+      "year": "2025",
+      "poster": "https://image.tmdb.org/t/p/w780/igHpitLtbzBG7EyNZhF9vPYm6PK.jpg",
+      "rating": 5.1
     },
     "259666": {
       "title": "No One Will Miss Us",
@@ -2053,13 +2046,6 @@
       "poster": "https://image.tmdb.org/t/p/w780/4V1DsqIwLmEKsgfzQayDF60eRYc.jpg",
       "rating": 5.3
     },
-    "298852": {
-      "title": "WAR",
-      "overview": "An anthology series set in the elite world of London law following two rival firms, Cathcarts and Taylor & Byrne, as they face off in a different headline-making legal battle each season.",
-      "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/AtCR5LMuvwepTi1kipKq878Rbuq.jpg",
-      "rating": 7.2
-    },
     "299167": {
       "title": "Dutton Ranch",
       "overview": "Rip Wheeler and Beth Dutton gamble everything on a new life in South Texas, but the promise of building a future far from the ghosts of Yellowstone quickly collides with brutal new realities and a rival ranch that will stop at nothing to protect its empire.",
@@ -2080,13 +2066,6 @@
       "year": "2025",
       "poster": "https://image.tmdb.org/t/p/w780/3YCKbtAkYWCMDLHvkUjGhG7eWoS.jpg",
       "rating": 8.7
-    },
-    "302837": {
-      "title": "Toos: The Van der Valk Kidnapping",
-      "overview": "1982. When the matriarch of a Dutch hotel empire is kidnapped for ransom, her family launches a desperate effort to free her.",
-      "year": "2026",
-      "poster": "https://image.tmdb.org/t/p/w780/wVMnb4zWFeLGUJF7y6SqNbXSgV6.jpg",
-      "rating": 7.7
     },
     "303552": {
       "title": "The Substitute",
@@ -2164,6 +2143,20 @@
       "year": "2026",
       "poster": "https://image.tmdb.org/t/p/w780/juFwCAYOv6Tka9XQBtUmqx2mEg1.jpg",
       "rating": 8.1
+    },
+    "341091": {
+      "title": "The Good Boss",
+      "overview": "In the Motor Valley, the stubborn manager of a steering-wheel factory struggles to maintain control of his family business—and his own life.",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/jFegOdn5pjSP9eh4XalLSiPwenn.jpg",
+      "rating": 10
+    },
+    "343798": {
+      "title": "World War II: Behind Enemy Lines",
+      "overview": "Follows the 101st Airborne's daring missions inside Nazi-occupied Europe, from D-Day to VE-Day, using colorized and previously unseen archival footage.",
+      "year": "2026",
+      "poster": "https://image.tmdb.org/t/p/w780/gzLIWGxiZmK5QmNdUu4kg55wJT4.jpg",
+      "rating": 10
     }
   }
 }
