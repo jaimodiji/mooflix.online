@@ -9,6 +9,7 @@ import {
   fetchAllStreamsForMatch,
   formatMatchTime,
 } from '../services/sportsService';
+import { bindFullscreenLandscapeLock } from '../utils/playerUtils';
 
 interface SportStreamModalProps {
   match: APIMatch;
@@ -119,6 +120,10 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
       window.history.replaceState({ root: 'moflix_app', tab: 'sports' }, '', '/sports');
     }
   }, [onClose]);
+
+  useEffect(() => {
+    return bindFullscreenLandscapeLock();
+  }, []);
 
   useEffect(() => {
     const originalOverflow = document.body.style.overflow;

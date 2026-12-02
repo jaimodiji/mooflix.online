@@ -160,12 +160,6 @@ const App: React.FC = () => {
     imdbId?: string | null;
   } | null>(null);
 
-  const [episodeToast, setEpisodeToast] = useState<{
-    title: string;
-    season: number;
-    episode: number;
-    visible: boolean;
-  } | null>(null);
 
   // Audience Personalization: 'What's your Vibe?' & 'User Score' states
   const [selectedVibe, setSelectedVibe] = useState<string | null>(null);
@@ -934,23 +928,25 @@ const App: React.FC = () => {
 
     setActivePlayerConfig(playConfig);
 
-    // Save to Continue Watching
-    const continueItem: ContinueWatchingItem = {
-      id: String(item.id),
-      title: item.title,
-      description: item.description,
-      thumbnail: item.thumbnail,
-      backdrop: item.backdrop || item.thumbnail,
-      rating: item.rating,
-      year: item.year,
-      type: item.type,
-      season: targetSeason,
-      episode: targetEpisode,
-      lastWatched: Date.now(),
-      progress: Math.floor(25 + Math.random() * 40)
-    };
-
+    // Save to Continue Watching (preserve existing progress if resuming same item/episode)
     setContinueWatching(prev => {
+      const existing = prev.find(c => String(c.id) === String(item.id));
+      const sameEpisode = existing && (existing.season || 1) === targetSeason && (existing.episode || 1) === targetEpisode;
+      const continueItem: ContinueWatchingItem = {
+        id: String(item.id),
+        tmdbId: item.tmdbId || existing?.tmdbId || null,
+        title: item.title,
+        description: item.description,
+        thumbnail: item.thumbnail,
+        backdrop: item.backdrop || item.thumbnail,
+        rating: item.rating,
+        year: item.year,
+        type: item.type,
+        season: targetSeason,
+        episode: targetEpisode,
+        lastWatched: Date.now(),
+        progress: sameEpisode && existing && existing.progress > 0 ? existing.progress : 5
+      };
       const filtered = prev.filter(c => String(c.id) !== String(item.id));
       const updated = [continueItem, ...filtered].slice(0, 20);
       try {
@@ -1002,9 +998,20 @@ const App: React.FC = () => {
     startPlaybackNow(config.item, config.season || 1, config.episode || 1, provider, config.imdbId);
   };
 
-  const handlePlayerEpisodeChange = (item: ContentItem, newSeason: number, newEpisode: number) => {
+  const handlePlayerEpisodeChange = (
+    item: ContentItem,
+    newSeason: number,
+    newEpisode: number,
+    realProgress?: number
+  ) => {
+    const safeProgress =
+      typeof realProgress === 'number' && Number.isFinite(realProgress)
+        ? Math.min(100, Math.max(1, Math.round(realProgress)))
+        : 5;
+
     const continueItem: ContinueWatchingItem = {
       id: String(item.id),
+      tmdbId: item.tmdbId || null,
       title: item.title,
       description: item.description,
       thumbnail: item.thumbnail,
@@ -1015,10 +1022,10 @@ const App: React.FC = () => {
       season: newSeason,
       episode: newEpisode,
       lastWatched: Date.now(),
-      progress: 10
+      progress: safeProgress,
     };
 
-    // 1. Update Continue Watching shelf
+    // 1. Silently update Continue Watching shelf & localStorage
     setContinueWatching(prev => {
       const filtered = prev.filter(c => String(c.id) !== String(item.id));
       const updated = [continueItem, ...filtered].slice(0, 20);
@@ -1030,14 +1037,14 @@ const App: React.FC = () => {
       return updated;
     });
 
-    // 2. Update active player state
+    // 2. Update active player state (VideoPlayerModal ignores its own echo so iframe does not reload)
     setActivePlayerConfig(prev => prev ? {
       ...prev,
       season: newSeason,
       episode: newEpisode
     } : null);
 
-    // 3. Update Browser URL in address bar
+    // 3. Update Browser URL in address bar & document title silently
     const tmdbOrId = item.tmdbId || item.id;
     const playUrl = `/watch/${tmdbOrId}?s=${newSeason}&e=${newEpisode}`;
     window.history.replaceState({
@@ -1049,24 +1056,48 @@ const App: React.FC = () => {
       tab: activeTab,
     }, '', playUrl);
 
-    // 4. Update Document Title
     document.title = `Watching ${item.title} - S${newSeason}:E${newEpisode} | MooFlix`;
+  };
 
-    // 5. Trigger live website notification toast
-    setEpisodeToast({
-      title: item.title,
-      season: newSeason,
-      episode: newEpisode,
-      visible: true,
+  const handlePlayerProgressUpdate = (
+    item: ContentItem,
+    targetSeason: number,
+    targetEpisode: number,
+    progress: number
+  ) => {
+    const safeProgress = Math.min(100, Math.max(1, Math.round(progress)));
+    setContinueWatching(prev => {
+      const existing = prev.find(c => String(c.id) === String(item.id));
+      const continueItem: ContinueWatchingItem = {
+        id: String(item.id),
+        tmdbId: item.tmdbId || existing?.tmdbId || null,
+        title: item.title,
+        description: item.description || existing?.description,
+        thumbnail: item.thumbnail || existing?.thumbnail || '',
+        backdrop: item.backdrop || item.thumbnail || existing?.backdrop || '',
+        rating: item.rating || existing?.rating || '',
+        year: item.year || existing?.year || 0,
+        type: item.type,
+        season: targetSeason,
+        episode: targetEpisode,
+        lastWatched: Date.now(),
+        progress: safeProgress,
+      };
+      const filtered = prev.filter(c => String(c.id) !== String(item.id));
+      const updated = [continueItem, ...filtered].slice(0, 20);
+      try {
+        localStorage.setItem('moflix_continue_watching', JSON.stringify(updated));
+      } catch (e) {
+        console.warn('Failed to save continue watching progress:', e);
+      }
+      return updated;
     });
-    setTimeout(() => {
-      setEpisodeToast(prev => prev ? { ...prev, visible: false } : null);
-    }, 4000);
   };
 
   const handleResumeContinueWatching = (cwItem: ContinueWatchingItem) => {
     const contentItem: ContentItem = {
       id: cwItem.id,
+      tmdbId: cwItem.tmdbId ?? undefined,
       title: cwItem.title,
       description: cwItem.description || '',
       thumbnail: cwItem.thumbnail,
@@ -1536,8 +1567,11 @@ const App: React.FC = () => {
                 })}
                 onItemClick={(item) => handleItemClick(item)}
                 onDownload={handleDownload}
-                onEpisodeChange={(newSeason, newEpisode) =>
-                  handlePlayerEpisodeChange(activePlayerConfig.item, newSeason, newEpisode)
+                onEpisodeChange={(newSeason, newEpisode, progress) =>
+                  handlePlayerEpisodeChange(activePlayerConfig.item, newSeason, newEpisode, progress)
+                }
+                onProgressUpdate={(targetSeason, targetEpisode, progress) =>
+                  handlePlayerProgressUpdate(activePlayerConfig.item, targetSeason, targetEpisode, progress)
                 }
               />
             )}
@@ -1597,24 +1631,6 @@ const App: React.FC = () => {
           {/* Telegram 24-Hour Popup Modal */}
           <TelegramJoinModal />
 
-          {/* Live Episode Change Toast (Visible across the website & inside player) */}
-          {episodeToast && episodeToast.visible && (
-            <div 
-              className="fixed top-4 left-1/2 -translate-x-1/2 z-[1000005] bg-[#0c0c14]/95 border border-red-500/50 text-white px-4 py-2.5 rounded-full shadow-[0_12px_36px_rgba(229,9,20,0.5)] flex items-center gap-2.5 text-xs font-bold backdrop-blur-2xl animate-in fade-in slide-in-from-top-4 duration-300 pointer-events-none select-none"
-              style={{
-                marginTop: 'env(safe-area-inset-top, 0px)',
-              }}
-            >
-              <span className="w-2.5 h-2.5 rounded-full bg-red-600 animate-pulse inline-block shrink-0" />
-              <span className="text-neutral-200">Episode Changed:</span>
-              <span className="px-2 py-0.5 rounded-md bg-white/15 text-red-400 font-mono font-bold text-[11px] shrink-0">
-                S{episodeToast.season} : E{episodeToast.episode}
-              </span>
-              <span className="text-neutral-300 truncate max-w-[160px] sm:max-w-[240px]">
-                {episodeToast.title}
-              </span>
-            </div>
-          )}
 
           {/* Error Banner */}
           {error && (

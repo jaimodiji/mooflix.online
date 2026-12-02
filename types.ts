@@ -97,6 +97,7 @@ export interface PlayConfig {
 
 export interface ContinueWatchingItem {
   id: string;
+  tmdbId?: string | number | null;
   title: string;
   description?: string;
   thumbnail: string;

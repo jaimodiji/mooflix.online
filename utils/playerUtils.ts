@@ -14,7 +14,7 @@ export const CUSTOM_PLAYER_SERVERS: CustomPlayerServerConfig[] = [
     id: '1',
     name: 'Server 1',
     tag: 'Server 1',
-    desc: 'VidBolt HD • Multi-Audio • Primary',
+    desc: 'Vidly HD • Multi-Audio • Primary',
   },
   {
     id: '3',
@@ -53,9 +53,9 @@ export const padEpisode = (n: number | string): string => String(Math.max(1, Num
 /**
  * Universal Cinema Player URLs:
  *
- * Server 1 (VidBolt Direct Multi-Audio Player):
- *   Movie:  https://vidbolt.xyz/embed/movie/${tmdb}?autoPlay=true&theme=e50914
- *   TV:     https://vidbolt.xyz/embed/tv/${tmdb}/${season}/${episode}?autoPlay=true&theme=e50914
+ * Server 1 (Vidly Direct Multi-Audio Player):
+ *   Movie:  https://vidly.pro/movie/${tmdb}
+ *   TV:     https://vidly.pro/tv/${tmdb}/${season}/${episode}
  *
  * Server 3 (Play4U Direct IMDb Stream):
  *   Movie:  https://play4u.org/${imdb}
@@ -99,7 +99,7 @@ export const getEmbedUrl = (
     switch (serverNo) {
       case '1':
         if (!tmdb) return '';
-        return `https://vidbolt.xyz/embed/tv/${encodeURIComponent(tmdb)}/${safeSeason}/${safeEpisode}?autoPlay=true&theme=e50914`;
+        return `https://vidly.pro/tv/${encodeURIComponent(tmdb)}/${safeSeason}/${safeEpisode}`;
       case '3':
         if (!imdb) return '';
         return `https://play4u.org/series/${encodeURIComponent(imdb)}/s-${padEpisode(safeSeason)}/ep-${padEpisode(safeEpisode)}`;
@@ -108,13 +108,13 @@ export const getEmbedUrl = (
         return `https://nxsha.space/embed/tv/${encodeURIComponent(tmdb)}/${safeSeason}/${safeEpisode}?disable_dl_button=true&disable_app_ad=true&disable_app_ads=true&disable_ad=true&disable_ads=true&ads=0&no_ads=1&color=netflix&autoplay=true`;
       default:
         if (!tmdb) return '';
-        return `https://vidbolt.xyz/embed/tv/${encodeURIComponent(tmdb)}/${safeSeason}/${safeEpisode}?autoPlay=true&theme=e50914`;
+        return `https://vidly.pro/tv/${encodeURIComponent(tmdb)}/${safeSeason}/${safeEpisode}`;
     }
   } else {
     switch (serverNo) {
       case '1':
         if (!tmdb) return '';
-        return `https://vidbolt.xyz/embed/movie/${encodeURIComponent(tmdb)}?autoPlay=true&theme=e50914`;
+        return `https://vidly.pro/movie/${encodeURIComponent(tmdb)}`;
       case '3':
         if (!imdb) return '';
         return `https://play4u.org/${encodeURIComponent(imdb)}`;
@@ -123,7 +123,7 @@ export const getEmbedUrl = (
         return `https://nxsha.space/embed/movie/${encodeURIComponent(tmdb)}?disable_dl_button=true&disable_app_ad=true&disable_app_ads=true&disable_ad=true&disable_ads=true&ads=0&no_ads=1&color=netflix&autoplay=true`;
       default:
         if (!tmdb) return '';
-        return `https://vidbolt.xyz/embed/movie/${encodeURIComponent(tmdb)}?autoPlay=true&theme=e50914`;
+        return `https://vidly.pro/movie/${encodeURIComponent(tmdb)}`;
     }
   }
 };
@@ -142,3 +142,85 @@ export const getDownloadUrl = (
     ? `https://nxsha.space/dl/movie/${id}?color=%23ffffff&theme=white&disable_ad=true&ads=0`
     : `https://nxsha.space/dl/tv/${id}/${season}/${episode}?color=%23ffffff&theme=white&disable_ad=true&ads=0`;
 };
+
+/**
+ * Automatically locks mobile screen orientation to landscape when entering
+ * fullscreen (including when triggered inside a child player iframe) and
+ * unlocks it cleanly when exiting fullscreen.
+ */
+export const bindFullscreenLandscapeLock = (): (() => void) => {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return () => {};
+  }
+
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const isMobileDevice = (): boolean => {
+    try {
+      return (
+        /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') ||
+        Boolean(window.matchMedia?.('(pointer: coarse)')?.matches) ||
+        Math.min(window.screen?.width || 9999, window.screen?.height || 9999) < 900
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  const lockLandscape = () => {
+    const orientation = (window.screen as any)?.orientation;
+    if (!orientation || typeof orientation.lock !== 'function') return;
+    orientation
+      .lock('landscape')
+      .catch(() => orientation.lock('landscape-primary').catch(() => {}));
+  };
+
+  const unlockOrientation = () => {
+    try {
+      const orientation = (window.screen as any)?.orientation;
+      if (orientation && typeof orientation.unlock === 'function') {
+        orientation.unlock();
+      }
+    } catch {}
+  };
+
+  const handleFullscreenChange = () => {
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+
+    const docAny = document as any;
+    const isFs = Boolean(
+      document.fullscreenElement ||
+        docAny.webkitFullscreenElement ||
+        docAny.mozFullScreenElement ||
+        docAny.msFullscreenElement
+    );
+
+    if (isFs) {
+      if (isMobileDevice()) {
+        lockLandscape();
+        // Retry once shortly after fullscreen transition completes on mobile browsers
+        retryTimer = setTimeout(lockLandscape, 120);
+      }
+    } else {
+      unlockOrientation();
+    }
+  };
+
+  document.addEventListener('fullscreenchange', handleFullscreenChange);
+  document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+  document.addEventListener('mozfullscreenchange', handleFullscreenChange);
+  document.addEventListener('MSFullscreenChange', handleFullscreenChange);
+
+  return () => {
+    if (retryTimer) clearTimeout(retryTimer);
+    document.removeEventListener('fullscreenchange', handleFullscreenChange);
+    document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
+    document.removeEventListener('mozfullscreenchange', handleFullscreenChange);
+    document.removeEventListener('MSFullscreenChange', handleFullscreenChange);
+    unlockOrientation();
+  };
+};
+

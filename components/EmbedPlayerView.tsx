@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { ContentItem } from '../types';
 import { fetchContentItemById, fetchImdbId, resolveTmdbId } from '../services/tmdbService';
-import { getEmbedUrl, normalizeServerNo } from '../utils/playerUtils';
+import { getEmbedUrl, normalizeServerNo, bindFullscreenLandscapeLock } from '../utils/playerUtils';
 
 interface EmbedPlayerViewProps {
   type?: 'movie' | 'tv';
@@ -17,7 +17,7 @@ interface EmbedPlayerViewProps {
 type ServerKey = '1' | '3' | '4';
 
 const SERVERS: { id: ServerKey; name: string; tag: string }[] = [
-  { id: '1', name: 'Server 1', tag: 'VidBolt • Multi-Audio HD' },
+  { id: '1', name: 'Server 1', tag: 'Vidly • Multi-Audio HD' },
   { id: '3', name: 'Backup 1', tag: 'Play4U • Dual Audio' },
   { id: '4', name: 'Backup 2', tag: 'Nxsha • Fast HD Mirror' },
 ];
@@ -166,6 +166,10 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
     return () => window.removeEventListener('message', handleMessage);
   }, []);
 
+  useEffect(() => {
+    return bindFullscreenLandscapeLock();
+  }, []);
+
   // Ads Shield: Block unwanted popups / window.open
   useEffect(() => {
     const originalOpen = window.open;
@@ -243,38 +247,19 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
     >
       {/* Upper Player Viewport */}
       <div className="relative flex-1 min-h-0 w-full bg-black overflow-hidden flex items-center justify-center">
-        {/* Top Floating Control Bar */}
-        <div
-          className="absolute top-0 left-0 right-0 z-40 flex items-center justify-between pointer-events-none transition-all duration-200"
+        {/* Floating Embed Button Only */}
+        <button
+          type="button"
+          onClick={() => setShowShareModal(true)}
           style={{
-            padding: 'max(8px, env(safe-area-inset-top, 8px)) max(10px, env(safe-area-inset-right, 10px)) 12px max(10px, env(safe-area-inset-left, 10px))',
-            background: 'linear-gradient(180deg, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.55) 60%, rgba(0,0,0,0) 100%)',
+            top: 'max(10px, env(safe-area-inset-top, 10px))',
+            right: 'max(10px, env(safe-area-inset-right, 10px))',
           }}
+          className="absolute z-40 w-9 h-9 rounded-lg bg-black/65 hover:bg-white/20 active:scale-95 text-neutral-300 hover:text-white border border-white/15 flex items-center justify-center transition-all cursor-pointer backdrop-blur-md"
+          title="Embed Code"
         >
-          <div className="flex items-center gap-2 pointer-events-auto min-w-0">
-            <div className="flex items-center gap-2 text-xs text-neutral-300 font-medium truncate">
-              <span className="truncate max-w-[160px] lg:max-w-[280px] text-white font-semibold">
-                {item.title}
-              </span>
-              {mediaType === 'tv' && (
-                <span className="text-neutral-300 font-mono font-bold text-[11px] shrink-0">
-                  S{season}:E{episode}
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5 sm:gap-2 pointer-events-auto shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowShareModal(true)}
-              className="w-9 h-9 rounded-lg bg-black/65 hover:bg-white/20 active:scale-95 text-neutral-300 hover:text-white border border-white/15 flex items-center justify-center transition-all cursor-pointer backdrop-blur-md"
-              title="Embed Code"
-            >
-              <Share2 size={15} />
-            </button>
-          </div>
-        </div>
+          <Share2 size={15} />
+        </button>
 
         {/* Server notice banner */}
         {serverError && (

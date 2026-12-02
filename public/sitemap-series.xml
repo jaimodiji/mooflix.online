@@ -601,12 +601,6 @@
     <priority>0.85</priority>
   </url>
   <url>
-    <loc>https://mooflix.online/series/2224</loc>
-    <lastmod>2026-12-02</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.85</priority>
-  </url>
-  <url>
     <loc>https://mooflix.online/series/11890</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
@@ -614,6 +608,12 @@
   </url>
   <url>
     <loc>https://mooflix.online/series/63770</loc>
+    <lastmod>2026-12-02</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.85</priority>
+  </url>
+  <url>
+    <loc>https://mooflix.online/series/2224</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.85</priority>
@@ -662,12 +662,6 @@
   </url>
   <url>
     <loc>https://mooflix.online/series/45789</loc>
-    <lastmod>2026-12-02</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.85</priority>
-  </url>
-  <url>
-    <loc>https://mooflix.online/series/4616</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.85</priority>

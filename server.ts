@@ -248,8 +248,8 @@ app.get(["/backup-player/rahul-ji", "/backup-player-rahul-ji", "/backup-player"]
     document.title = cleanTitle + ' - MooFlix Watch';
 
     const playerUrl = (type === 'tv' || type === 'series')
-      ? 'https://vidbolt.xyz/embed/tv/' + id + '/' + season + '/' + episode + '?autoPlay=true&theme=e50914'
-      : 'https://vidbolt.xyz/embed/movie/' + id + '?autoPlay=true&theme=e50914';
+      ? 'https://vidly.pro/tv/' + id + '/' + season + '/' + episode
+      : 'https://vidly.pro/movie/' + id;
 
     document.getElementById('player-frame').src = playerUrl;
   </script>

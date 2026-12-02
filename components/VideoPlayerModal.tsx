@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { ContentItem } from '../types';
 import { resolveTmdbId, fetchImdbId } from '../services/tmdbService';
-import { getEmbedUrl, normalizeServerNo } from '../utils/playerUtils';
+import { getEmbedUrl, normalizeServerNo, bindFullscreenLandscapeLock } from '../utils/playerUtils';
 
 interface VideoPlayerModalProps {
   item: ContentItem;
@@ -16,13 +16,14 @@ interface VideoPlayerModalProps {
   onClose: () => void;
   onItemClick?: (item: ContentItem) => void;
   onDownload?: (config: { item: ContentItem; season?: number; episode?: number; imdbId?: string | null }) => void;
-  onEpisodeChange?: (season: number, episode: number) => void;
+  onEpisodeChange?: (season: number, episode: number, progress?: number) => void;
+  onProgressUpdate?: (season: number, episode: number, progress: number) => void;
 }
 
 type ServerKey = '1' | '3' | '4';
 
 const SERVERS: { id: ServerKey; name: string; tag: string }[] = [
-  { id: '1', name: 'Server 1', tag: 'VidBolt • Multi-Audio HD' },
+  { id: '1', name: 'Server 1', tag: 'Vidly • Multi-Audio HD' },
   { id: '3', name: 'Backup 1', tag: 'Play4U • Dual Audio' },
   { id: '4', name: 'Backup 2', tag: 'Nxsha • Fast HD Mirror' },
 ];
@@ -53,14 +54,18 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   initialImdbId,
   onClose,
   onEpisodeChange,
+  onProgressUpdate,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
 
+  const safeInitialSeason = Math.max(1, initialSeason || 1);
+  const safeInitialEpisode = Math.max(1, initialEpisode || 1);
+
   const [activeItem, setActiveItem] = useState<ContentItem>(initialItem);
   const [currentServer, setCurrentServer] = useState<ServerKey>(normalizeServerNo(initialServer));
-  const [season, setSeason] = useState<number>(Math.max(1, initialSeason || 1));
-  const [episode, setEpisode] = useState<number>(Math.max(1, initialEpisode || 1));
+  const [season, setSeason] = useState<number>(safeInitialSeason);
+  const [episode, setEpisode] = useState<number>(safeInitialEpisode);
   const [loading, setLoading] = useState<boolean>(true);
   const [isResolving, setIsResolving] = useState<boolean>(true);
   const [iframeKey, setIframeKey] = useState<number>(0);
@@ -69,14 +74,45 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [resolvedTmdbId, setResolvedTmdbId] = useState<string>(() => extractInitialTmdb(initialItem));
   const [resolvedImdbId, setResolvedImdbId] = useState<string>(() => extractInitialImdb(initialItem, initialImdbId));
 
-  // Sync if initialItem or initial episode props change
+  // Track live synced S/E inside the iframe separately so in-player switches never reload the iframe
+  const syncedPositionRef = useRef<{ season: number; episode: number }>({
+    season: safeInitialSeason,
+    episode: safeInitialEpisode,
+  });
+  const reportedFromPlayerRef = useRef<{ season: number; episode: number } | null>(null);
+  const lastProgressSyncRef = useRef<{ time: number; progress: number; season: number; episode: number }>({
+    time: 0,
+    progress: -1,
+    season: safeInitialSeason,
+    episode: safeInitialEpisode,
+  });
+
+  // Sync only when external navigation/props change (ignore echoes from in-player episode switches)
   useEffect(() => {
+    const nextSeason = Math.max(1, initialSeason || 1);
+    const nextEpisode = Math.max(1, initialEpisode || 1);
+    const nextServer = normalizeServerNo(initialServer);
+
+    const isEchoFromPlayer =
+      activeItem.id === initialItem.id &&
+      reportedFromPlayerRef.current &&
+      reportedFromPlayerRef.current.season === nextSeason &&
+      reportedFromPlayerRef.current.episode === nextEpisode &&
+      currentServer === nextServer;
+
+    if (isEchoFromPlayer) {
+      reportedFromPlayerRef.current = null;
+      return;
+    }
+
     setActiveItem(initialItem);
     setResolvedTmdbId(extractInitialTmdb(initialItem));
     setResolvedImdbId(extractInitialImdb(initialItem, initialImdbId));
-    setSeason(Math.max(1, initialSeason || 1));
-    setEpisode(Math.max(1, initialEpisode || 1));
-    setCurrentServer(normalizeServerNo(initialServer));
+    setSeason(nextSeason);
+    setEpisode(nextEpisode);
+    syncedPositionRef.current = { season: nextSeason, episode: nextEpisode };
+    lastProgressSyncRef.current = { time: 0, progress: -1, season: nextSeason, episode: nextEpisode };
+    setCurrentServer(nextServer);
     setServerError(null);
   }, [initialItem, initialImdbId, initialSeason, initialEpisode, initialServer]);
 
@@ -187,12 +223,20 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     return () => clearTimeout(t);
   }, [loading, currentServer, iframeKey, season, episode, activeItem.id]);
 
-  // Listen for iframe postMessages (playback confirmation & episode changes only — no auto server switching)
+  // Listen for iframe postMessages (playback confirmation, real watch progress & silent episode sync without reloading iframe)
   useEffect(() => {
     const handlePostMessage = (event: MessageEvent) => {
       try {
-        const data = event.data;
+        let data = event.data;
         if (!data) return;
+        if (typeof data === 'string') {
+          try {
+            data = JSON.parse(data);
+          } catch {
+            return;
+          }
+        }
+        if (!data || typeof data !== 'object') return;
 
         if (data.type === 'MOOFLIX_PLAYER_NOT_FOUND') {
           setLoading(false);
@@ -200,37 +244,80 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           return;
         }
 
+        const payload = data.data && typeof data.data === 'object' ? data.data : data;
+        const eventName = String(payload.event || data.event || '').toLowerCase();
+        const messageType = String(data.type || '').toUpperCase();
+
+        const rawTime = Number(payload.currentTime ?? payload.watched ?? payload.time ?? data.currentTime ?? data.watched);
+        const rawDuration = Number(payload.duration ?? data.duration);
+        const hasValidProgress = Number.isFinite(rawDuration) && rawDuration > 0 && Number.isFinite(rawTime) && rawTime >= 0;
+        const computedProgress = hasValidProgress
+          ? Math.min(100, Math.max(1, Math.round((rawTime / rawDuration) * 100)))
+          : undefined;
+
         if (
-          (data.event === 'videoTimeUpdate' && (Number(data.duration) > 0 || Number(data.currentTime) > 0 || data.paused === false)) ||
-          data.event === 'playing' ||
-          data.event === 'play' ||
-          data.event === 'ready' ||
-          data.type === 'ready' ||
-          data.type === 'play' ||
-          data.type === 'playing' ||
-          data.type === 'timeupdate' ||
-          data.type === 'PLAYER_EVENT' ||
-          data.type === 'MEDIA_DATA'
+          messageType === 'VIDLY_PLAYER_EVENT' ||
+          messageType === 'SYNC_HISTORY' ||
+          messageType === 'PLAYER_EVENT' ||
+          messageType === 'MEDIA_DATA' ||
+          (eventName === 'videotimeupdate' && (rawDuration > 0 || rawTime > 0 || payload.paused === false)) ||
+          eventName === 'playing' ||
+          eventName === 'play' ||
+          eventName === 'ready' ||
+          eventName === 'timeupdate' ||
+          messageType === 'READY' ||
+          messageType === 'PLAY' ||
+          messageType === 'PLAYING' ||
+          messageType === 'TIMEUPDATE'
         ) {
           setServerError(null);
           setLoading(false);
         }
 
-        if (
-          data.type === 'MEDIA_DATA' ||
-          data.type === 'PLAYER_EPISODE_CHANGE' ||
-          data.event === 'episode_change' ||
-          data.event === 'next_episode' ||
-          data.event === 'nextEpisode'
-        ) {
-          const targetS = Number(data.season || data.data?.season || season);
-          const targetE = Number(data.episode || data.data?.episode || data.episode_number);
-          if (targetE && (targetS !== season || targetE !== episode)) {
-            setSeason(targetS);
-            setEpisode(targetE);
-            setServerError(null);
-            setLoading(true);
-            if (onEpisodeChange) onEpisodeChange(targetS, targetE);
+        // Check for Season / Episode info from Vidly or backup players
+        const parsedS = Number(payload.season ?? data.season);
+        const parsedE = Number(payload.episode ?? payload.episode_number ?? data.episode ?? data.episode_number);
+        const hasEpisodePayload = Number.isFinite(parsedE) && parsedE >= 1;
+
+        const currentSyncedS = syncedPositionRef.current.season;
+        const currentSyncedE = syncedPositionRef.current.episode;
+
+        if (isTv && hasEpisodePayload) {
+          const targetS = Number.isFinite(parsedS) && parsedS >= 1 ? Math.floor(parsedS) : currentSyncedS;
+          const targetE = Math.floor(parsedE);
+
+          if (targetS !== currentSyncedS || targetE !== currentSyncedE) {
+            syncedPositionRef.current = { season: targetS, episode: targetE };
+            reportedFromPlayerRef.current = { season: targetS, episode: targetE };
+            lastProgressSyncRef.current = {
+              time: Date.now(),
+              progress: computedProgress ?? 1,
+              season: targetS,
+              episode: targetE,
+            };
+            // Notify parent silently without changing iframe season/episode state (keeps Vidly playing smoothly)
+            onEpisodeChange?.(targetS, targetE, computedProgress);
+            return;
+          }
+        }
+
+        // Sync real watch progress periodically (or immediately on pause / ended / >= 2% delta)
+        if (computedProgress !== undefined && onProgressUpdate) {
+          const now = Date.now();
+          const last = lastProgressSyncRef.current;
+          const isImmediateEvent = eventName === 'pause' || eventName === 'ended' || messageType === 'SYNC_HISTORY';
+          const episodeMatchesLast = last.season === currentSyncedS && last.episode === currentSyncedE;
+          const progressChangedEnough = !episodeMatchesLast || Math.abs(computedProgress - last.progress) >= 2;
+          const intervalElapsed = now - last.time >= 5000;
+
+          if ((isImmediateEvent && computedProgress !== last.progress) || (progressChangedEnough && intervalElapsed) || last.progress === -1) {
+            lastProgressSyncRef.current = {
+              time: now,
+              progress: computedProgress,
+              season: currentSyncedS,
+              episode: currentSyncedE,
+            };
+            onProgressUpdate(currentSyncedS, currentSyncedE, computedProgress);
           }
         }
       } catch {}
@@ -238,7 +325,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
     window.addEventListener('message', handlePostMessage);
     return () => window.removeEventListener('message', handlePostMessage);
-  }, [season, episode, onEpisodeChange]);
+  }, [isTv, onEpisodeChange, onProgressUpdate]);
 
   const handleClose = useCallback(() => {
     if (document.fullscreenElement) {
@@ -253,6 +340,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   }, [onClose]);
 
   useEffect(() => {
+    return bindFullscreenLandscapeLock();
+  }, []);
+
+  useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         handleClose();
@@ -264,6 +355,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   const handleSelectServer = (serverNo: ServerKey) => {
     setServerError(null);
+    setSeason(syncedPositionRef.current.season);
+    setEpisode(syncedPositionRef.current.episode);
     setCurrentServer(serverNo);
     setLoading(true);
     setIframeKey((k) => k + 1);
@@ -298,39 +391,21 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     >
       {/* Upper Player Section */}
       <div className="relative flex-1 min-h-0 w-full bg-black overflow-hidden flex items-center justify-center">
-        {/* Top Overlay Bar */}
-        <div
-          className="absolute top-0 left-0 right-0 z-40 flex items-center justify-between pointer-events-none transition-all duration-200"
+        {/* Floating Back Button Only */}
+        <button
+          type="button"
+          onClick={handleClose}
+          aria-label="Back"
+          title="Back"
           style={{
-            padding: 'max(8px, env(safe-area-inset-top, 8px)) max(10px, env(safe-area-inset-right, 10px)) 12px max(10px, env(safe-area-inset-left, 10px))',
-            background: 'linear-gradient(180deg, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.55) 60%, rgba(0,0,0,0) 100%)',
+            top: 'max(10px, env(safe-area-inset-top, 10px))',
+            left: 'max(10px, env(safe-area-inset-left, 10px))',
           }}
+          className="absolute z-40 w-9 h-9 sm:w-auto sm:px-3.5 sm:py-1.5 rounded-lg bg-black/65 hover:bg-white/20 active:scale-95 text-white border border-white/15 flex items-center justify-center gap-1.5 text-xs font-bold transition-all cursor-pointer backdrop-blur-md shrink-0 whitespace-nowrap"
         >
-          {/* Left: Back Button & Title */}
-          <div className="flex items-center gap-2 sm:gap-3 pointer-events-auto min-w-0">
-            <button
-              type="button"
-              onClick={handleClose}
-              aria-label="Back"
-              title="Back"
-              className="w-9 h-9 sm:w-auto sm:px-3.5 sm:py-1.5 rounded-lg bg-black/65 hover:bg-white/20 active:scale-95 text-white border border-white/15 flex items-center justify-center gap-1.5 text-xs font-bold transition-all cursor-pointer backdrop-blur-md shrink-0 whitespace-nowrap"
-            >
-              <ArrowLeft size={16} />
-              <span className="hidden sm:inline">Back</span>
-            </button>
-
-            <div className="hidden sm:flex items-center gap-2 text-xs text-neutral-300 font-medium truncate">
-              <span className="truncate max-w-[180px] lg:max-w-[320px] text-white font-semibold">
-                {activeItem.title}
-              </span>
-              {isTv && (
-                <span className="text-neutral-300 font-mono font-bold text-[11px] shrink-0">
-                  S{season}:E{episode}
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
+          <ArrowLeft size={16} />
+          <span className="hidden sm:inline">Back</span>
+        </button>
 
         {/* Server notice banner (only if current server reports unavailable) */}
         {serverError && (

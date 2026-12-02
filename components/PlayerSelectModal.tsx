@@ -29,7 +29,7 @@ export const PlayerSelectModal: React.FC<PlayerSelectModalProps> = ({
     {
       id: '1' as ServerProvider,
       name: 'Server 1',
-      tag: 'VidBolt Fast HD • Multi-Audio • Primary',
+      tag: 'Vidly Fast HD • Multi-Audio • Primary',
       badge: 'Main',
     },
     {

@@ -601,13 +601,19 @@
     <priority>0.85</priority>
   </url>
   <url>
+    <loc>https://mooflix.online/movie/1170608</loc>
+    <lastmod>2026-12-02</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.85</priority>
+  </url>
+  <url>
     <loc>https://mooflix.online/movie/1300968</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.85</priority>
   </url>
   <url>
-    <loc>https://mooflix.online/movie/1170608</loc>
+    <loc>https://mooflix.online/movie/1137888</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.85</priority>
@@ -625,19 +631,19 @@
     <priority>0.85</priority>
   </url>
   <url>
-    <loc>https://mooflix.online/movie/1280115</loc>
-    <lastmod>2026-12-02</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.85</priority>
-  </url>
-  <url>
     <loc>https://mooflix.online/movie/1368337</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.85</priority>
   </url>
   <url>
-    <loc>https://mooflix.online/movie/1458300</loc>
+    <loc>https://mooflix.online/movie/1280115</loc>
+    <lastmod>2026-12-02</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.85</priority>
+  </url>
+  <url>
+    <loc>https://mooflix.online/movie/1765072</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.85</priority>
@@ -649,7 +655,7 @@
     <priority>0.85</priority>
   </url>
   <url>
-    <loc>https://mooflix.online/movie/1765072</loc>
+    <loc>https://mooflix.online/movie/1458300</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.85</priority>
@@ -673,31 +679,19 @@
     <priority>0.85</priority>
   </url>
   <url>
-    <loc>https://mooflix.online/movie/1137888</loc>
-    <lastmod>2026-12-02</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.85</priority>
-  </url>
-  <url>
     <loc>https://mooflix.online/movie/1423191</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.85</priority>
   </url>
   <url>
+    <loc>https://mooflix.online/movie/1588626</loc>
+    <lastmod>2026-12-02</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.85</priority>
+  </url>
+  <url>
     <loc>https://mooflix.online/movie/1400336</loc>
-    <lastmod>2026-12-02</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.85</priority>
-  </url>
-  <url>
-    <loc>https://mooflix.online/movie/1595124</loc>
-    <lastmod>2026-12-02</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.85</priority>
-  </url>
-  <url>
-    <loc>https://mooflix.online/movie/1457866</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.85</priority>
@@ -710,12 +704,6 @@
   </url>
   <url>
     <loc>https://mooflix.online/movie/1381071</loc>
-    <lastmod>2026-12-02</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.85</priority>
-  </url>
-  <url>
-    <loc>https://mooflix.online/movie/1588626</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.85</priority>
@@ -949,6 +937,12 @@
     <priority>0.85</priority>
   </url>
   <url>
+    <loc>https://mooflix.online/movie/1595124</loc>
+    <lastmod>2026-12-02</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.85</priority>
+  </url>
+  <url>
     <loc>https://mooflix.online/movie/1406492</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
@@ -1124,6 +1118,12 @@
   </url>
   <url>
     <loc>https://mooflix.online/movie/1294189</loc>
+    <lastmod>2026-12-02</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.85</priority>
+  </url>
+  <url>
+    <loc>https://mooflix.online/movie/1457866</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.85</priority>
@@ -2023,12 +2023,6 @@
     <priority>0.85</priority>
   </url>
   <url>
-    <loc>https://mooflix.online/series/2224</loc>
-    <lastmod>2026-12-02</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.85</priority>
-  </url>
-  <url>
     <loc>https://mooflix.online/series/11890</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
@@ -2036,6 +2030,12 @@
   </url>
   <url>
     <loc>https://mooflix.online/series/63770</loc>
+    <lastmod>2026-12-02</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.85</priority>
+  </url>
+  <url>
+    <loc>https://mooflix.online/series/2224</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.85</priority>
@@ -2084,12 +2084,6 @@
   </url>
   <url>
     <loc>https://mooflix.online/series/45789</loc>
-    <lastmod>2026-12-02</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.85</priority>
-  </url>
-  <url>
-    <loc>https://mooflix.online/series/4616</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.85</priority>

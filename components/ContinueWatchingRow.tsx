@@ -139,7 +139,7 @@ export const ContinueWatchingRow: React.FC<ContinueWatchingRowProps> = ({
                     <div className="absolute top-2 left-2 right-2 flex items-center justify-between z-10">
                       {/* Episode / Type Badge */}
                       <span className="text-[9px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded bg-red-600 text-white shadow-md backdrop-blur-md">
-                        {item.type === 'series'
+                        {item.type === 'series' || item.type === 'tv'
                           ? `S${item.season || 1} • E${item.episode || 1}`
                           : 'Movie'}
                       </span>
@@ -166,17 +166,29 @@ export const ContinueWatchingRow: React.FC<ContinueWatchingRowProps> = ({
                     </div>
 
                     {/* Bottom Info */}
-                    <div className="absolute bottom-0 left-0 right-0 p-2.5 z-10 pointer-events-none">
+                    <div className="absolute bottom-0 left-0 right-0 p-2.5 pb-3 z-10 pointer-events-none">
                       <h3 className="text-white text-xs md:text-sm font-semibold truncate leading-tight group-hover:text-red-400 transition-colors">
                         {item.title}
                       </h3>
                       <div className="flex items-center gap-2 text-[10px] text-neutral-400 mt-0.5">
                         {item.year > 0 && <span>{item.year}</span>}
                         <span className="capitalize">
-                          {item.type === 'series' ? `S${item.season || 1} : E${item.episode || 1}` : 'Movie'}
+                          {item.type === 'series' || item.type === 'tv'
+                            ? `S${item.season || 1} : E${item.episode || 1}`
+                            : 'Movie'}
                         </span>
                       </div>
                     </div>
+
+                    {/* Real Watch Progress Bar */}
+                    {item.progress > 0 && (
+                      <div className="absolute bottom-0 left-0 right-0 h-1 bg-white/20 z-20 pointer-events-none">
+                        <div
+                          className="h-full bg-[#e50914] transition-all duration-300"
+                          style={{ width: `${Math.min(100, Math.max(2, item.progress))}%` }}
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
