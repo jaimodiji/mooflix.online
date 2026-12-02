@@ -22,7 +22,7 @@ interface VideoPlayerModalProps {
 type ServerKey = '1' | '3' | '4';
 
 const SERVERS: { id: ServerKey; name: string; tag: string }[] = [
-  { id: '1', name: 'Server 1', tag: 'Vidly • Multi-Audio HD' },
+  { id: '1', name: 'Server 1', tag: 'VidBolt • Multi-Audio HD' },
   { id: '3', name: 'Backup 1', tag: 'Play4U • Dual Audio' },
   { id: '4', name: 'Backup 2', tag: 'Nxsha • Fast HD Mirror' },
 ];
