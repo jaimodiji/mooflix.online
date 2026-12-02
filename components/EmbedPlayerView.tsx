@@ -17,7 +17,7 @@ interface EmbedPlayerViewProps {
 type ServerKey = '1' | '3' | '4';
 
 const SERVERS: { id: ServerKey; name: string; tag: string }[] = [
-  { id: '1', name: 'Server 1', tag: 'VidBolt • Fast HD' },
+  { id: '1', name: 'Server 1', tag: 'Vidly • Multi-Audio HD' },
   { id: '3', name: 'Backup 1', tag: 'Play4U • Dual Audio' },
   { id: '4', name: 'Backup 2', tag: 'Nxsha • Fast HD Mirror' },
 ];
@@ -311,11 +311,9 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
                 outline: 'none',
                 display: 'block',
               }}
-              sandbox={
-                currentServer === '4'
-                  ? 'allow-scripts allow-same-origin allow-forms allow-presentation'
-                  : undefined
-              }
+              {...(currentServer === '4'
+                ? { sandbox: 'allow-scripts allow-same-origin allow-forms allow-presentation' }
+                : {})}
               allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
               allowFullScreen
               referrerPolicy="no-referrer-when-downgrade"

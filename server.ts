@@ -248,8 +248,8 @@ app.get(["/backup-player/rahul-ji", "/backup-player-rahul-ji", "/backup-player"]
     document.title = cleanTitle + ' - MooFlix Watch';
 
     const playerUrl = (type === 'tv' || type === 'series')
-      ? 'https://player.moonflix.website/tv/' + id + '/S' + season + '/E' + episode
-      : 'https://player.moonflix.website/movie/' + id;
+      ? 'https://vidly.pro/tv/' + id + '/' + season + '/' + episode
+      : 'https://vidly.pro/movie/' + id;
 
     document.getElementById('player-frame').src = playerUrl;
   </script>

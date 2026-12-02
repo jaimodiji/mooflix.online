@@ -1,6 +1,6 @@
 import { PlayConfig, ServerProvider } from '../types';
 
-export type CustomPlayerServerId = '1' | '3' | '4' | 'modiji' | 'rahulji' | 'aap' | 'play4u' | 'nxsha' | 'vidbolt';
+export type CustomPlayerServerId = '1' | '3' | '4' | 'modiji' | 'rahulji' | 'aap' | 'play4u' | 'nxsha' | 'moonflix' | 'vidout' | 'vidbolt';
 
 export interface CustomPlayerServerConfig {
   id: '1' | '3' | '4';
@@ -14,7 +14,7 @@ export const CUSTOM_PLAYER_SERVERS: CustomPlayerServerConfig[] = [
     id: '1',
     name: 'Server 1',
     tag: 'Server 1',
-    desc: 'VidBolt HD • Multi-Audio • Primary',
+    desc: 'Vidly HD • Multi-Audio • Primary',
   },
   {
     id: '3',
@@ -53,9 +53,9 @@ export const padEpisode = (n: number | string): string => String(Math.max(1, Num
 /**
  * Universal Cinema Player URLs:
  *
- * Server 1 (VidBolt Ad-Shielded Proxy):
- *   Movie:  /api/vidbolt/embed/movie/${tmdb}?theme=e50914&autoPlay=true
- *   TV:     /api/vidbolt/embed/tv/${tmdb}/${season}/${episode}?theme=e50914&autoPlay=true&episodesButton=false&nextEpisodeButton=false
+ * Server 1 (Vidly Direct Multi-Audio Player):
+ *   Movie:  https://vidly.pro/movie/${tmdb}
+ *   TV:     https://vidly.pro/tv/${tmdb}/${season}/${episode}
  *
  * Server 3 (Play4U Direct IMDb Stream):
  *   Movie:  https://play4u.org/${imdb}
@@ -99,7 +99,7 @@ export const getEmbedUrl = (
     switch (serverNo) {
       case '1':
         if (!tmdb) return '';
-        return `/api/vidbolt/embed/tv/${encodeURIComponent(tmdb)}/${safeSeason}/${safeEpisode}?theme=e50914&autoPlay=true&episodesButton=false&nextEpisodeButton=false`;
+        return `https://vidly.pro/tv/${encodeURIComponent(tmdb)}/${safeSeason}/${safeEpisode}`;
       case '3':
         if (!imdb) return '';
         return `https://play4u.org/series/${encodeURIComponent(imdb)}/s-${padEpisode(safeSeason)}/ep-${padEpisode(safeEpisode)}`;
@@ -108,13 +108,13 @@ export const getEmbedUrl = (
         return `https://nxsha.space/embed/tv/${encodeURIComponent(tmdb)}/${safeSeason}/${safeEpisode}?disable_dl_button=true&disable_app_ad=true&disable_app_ads=true&disable_ad=true&disable_ads=true&ads=0&no_ads=1&color=netflix&autoplay=true`;
       default:
         if (!tmdb) return '';
-        return `/api/vidbolt/embed/tv/${encodeURIComponent(tmdb)}/${safeSeason}/${safeEpisode}?theme=e50914&autoPlay=true&episodesButton=false&nextEpisodeButton=false`;
+        return `https://vidly.pro/tv/${encodeURIComponent(tmdb)}/${safeSeason}/${safeEpisode}`;
     }
   } else {
     switch (serverNo) {
       case '1':
         if (!tmdb) return '';
-        return `/api/vidbolt/embed/movie/${encodeURIComponent(tmdb)}?theme=e50914&autoPlay=true`;
+        return `https://vidly.pro/movie/${encodeURIComponent(tmdb)}`;
       case '3':
         if (!imdb) return '';
         return `https://play4u.org/${encodeURIComponent(imdb)}`;
@@ -123,7 +123,7 @@ export const getEmbedUrl = (
         return `https://nxsha.space/embed/movie/${encodeURIComponent(tmdb)}?disable_dl_button=true&disable_app_ad=true&disable_app_ads=true&disable_ad=true&disable_ads=true&ads=0&no_ads=1&color=netflix&autoplay=true`;
       default:
         if (!tmdb) return '';
-        return `/api/vidbolt/embed/movie/${encodeURIComponent(tmdb)}?theme=e50914&autoPlay=true`;
+        return `https://vidly.pro/movie/${encodeURIComponent(tmdb)}`;
     }
   }
 };

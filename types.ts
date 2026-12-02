@@ -79,6 +79,8 @@ export type ServerProvider =
   | 'player3'
   | 'vidly'
   | 'nxsha'
+  | 'moonflix'
+  | 'vidout'
   | 'vidbolt'
   | 'play4u'
   | 'cjp'
