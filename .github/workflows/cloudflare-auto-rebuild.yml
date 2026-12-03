@@ -11,11 +11,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Trigger Cloudflare Pages Deploy Hook
-        if: ${{ secrets.CLOUDFLARE_DEPLOY_HOOK_URL != '' }}
+        env:
+          CLOUDFLARE_DEPLOY_HOOK_URL: ${{ secrets.CLOUDFLARE_DEPLOY_HOOK_URL }}
         run: |
-          curl -sS -X POST "${{ secrets.CLOUDFLARE_DEPLOY_HOOK_URL }}"
-          echo "Triggered MooFlix Cloudflare Pages automatic rebuild!"
-      - name: Reminder if deploy hook secret is not configured yet
-        if: ${{ secrets.CLOUDFLARE_DEPLOY_HOOK_URL == '' }}
-        run: |
-          echo "Optional: Add CLOUDFLARE_DEPLOY_HOOK_URL in GitHub Repo Secrets to auto-rebuild static sitemaps every 12 hours."
+          if [ -n "$CLOUDFLARE_DEPLOY_HOOK_URL" ]; then
+            curl -fsS -X POST "$CLOUDFLARE_DEPLOY_HOOK_URL"
+            echo "Triggered MooFlix Cloudflare Pages automatic rebuild!"
+          else
+            echo "Optional: Add CLOUDFLARE_DEPLOY_HOOK_URL in GitHub Repo Secrets to auto-rebuild static sitemaps every 12 hours."
+          fi

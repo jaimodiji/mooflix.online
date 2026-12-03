@@ -11,11 +11,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Trigger Netlify Build Hook
-        if: ${{ secrets.NETLIFY_BUILD_HOOK_URL != '' }}
+        env:
+          NETLIFY_BUILD_HOOK_URL: ${{ secrets.NETLIFY_BUILD_HOOK_URL }}
         run: |
-          curl -sS -X POST -d '{}' "${{ secrets.NETLIFY_BUILD_HOOK_URL }}"
-          echo "Triggered MooFlix Netlify automatic rebuild!"
-      - name: Reminder if build hook secret is not configured yet
-        if: ${{ secrets.NETLIFY_BUILD_HOOK_URL == '' }}
-        run: |
-          echo "Optional: Add NETLIFY_BUILD_HOOK_URL in GitHub Repo Secrets to auto-rebuild static sitemaps every 12 hours."
+          if [ -n "$NETLIFY_BUILD_HOOK_URL" ]; then
+            curl -fsS -X POST -d '{}' "$NETLIFY_BUILD_HOOK_URL"
+            echo "Triggered MooFlix Netlify automatic rebuild!"
+          else
+            echo "Optional: Add NETLIFY_BUILD_HOOK_URL in GitHub Repo Secrets to auto-rebuild static sitemaps every 12 hours."
+          fi
