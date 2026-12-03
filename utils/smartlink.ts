@@ -1,14 +1,14 @@
-import { ADSTERRA_CONFIG } from '../config/adsterraConfig';
+import { MONETAG_CONFIG } from '../config/adsterraConfig';
 
-const SMARTLINK_LAST_TS_KEY = 'mooflix_adsterra_smartlink_ts';
+const SMARTLINK_LAST_TS_KEY = 'mooflix_monetag_smartlink_ts';
 
-export const SMARTLINK_URL = ADSTERRA_CONFIG.directLinkUrl;
+export const SMARTLINK_URL = MONETAG_CONFIG.directLinkUrl;
 
 export const canTriggerSmartlink = (): boolean => {
-  if (typeof window === 'undefined' || !ADSTERRA_CONFIG.directLinkUrl) return false;
+  if (typeof window === 'undefined' || !MONETAG_CONFIG.directLinkUrl) return false;
   try {
     const last = Number(sessionStorage.getItem(SMARTLINK_LAST_TS_KEY) || '0');
-    return Date.now() - last >= ADSTERRA_CONFIG.smartlinkCooldownMs;
+    return Date.now() - last >= MONETAG_CONFIG.smartlinkCooldownMs;
   } catch {
     return true;
   }
@@ -18,7 +18,7 @@ export const triggerSmartlink = (): boolean => {
   if (!canTriggerSmartlink()) return false;
   try {
     sessionStorage.setItem(SMARTLINK_LAST_TS_KEY, String(Date.now()));
-    const win = window.open(ADSTERRA_CONFIG.directLinkUrl, '_blank', 'noopener,noreferrer');
+    const win = window.open(MONETAG_CONFIG.directLinkUrl, '_blank', 'noopener,noreferrer');
     if (win) {
       try {
         window.focus();

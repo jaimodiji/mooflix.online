@@ -1,9 +1,9 @@
-import { ADSTERRA_CONFIG } from '../config/adsterraConfig';
+import { MONETAG_CONFIG } from '../config/adsterraConfig';
 
-const POPUNDER_LAST_TS_KEY = 'mooflix_adsterra_pop_ts';
+const POPUNDER_LAST_TS_KEY = 'mooflix_monetag_pop_ts';
 
 /**
- * Adsterra Popunder & Direct-Click Cooldown Manager
+ * Monetag Direct-Link Cooldown Manager
  * Fires responsibly during normal browsing interactions and pauses while active video players are open.
  */
 export class PopunderManager {
@@ -12,11 +12,11 @@ export class PopunderManager {
   public static canTrigger(): boolean {
     if (typeof window === 'undefined') return false;
     if (document.body.classList.contains('player-active')) return false;
-    const targetUrl = ADSTERRA_CONFIG.directLinkUrl;
+    const targetUrl = MONETAG_CONFIG.directLinkUrl;
     if (!targetUrl) return false;
     try {
       const last = Number(sessionStorage.getItem(POPUNDER_LAST_TS_KEY) || '0');
-      return Date.now() - last >= ADSTERRA_CONFIG.popunderCooldownMs;
+      return Date.now() - last >= MONETAG_CONFIG.popunderCooldownMs;
     } catch {
       return false;
     }
@@ -26,7 +26,7 @@ export class PopunderManager {
     if (!PopunderManager.canTrigger()) return false;
     try {
       sessionStorage.setItem(POPUNDER_LAST_TS_KEY, String(Date.now()));
-      const win = window.open(ADSTERRA_CONFIG.directLinkUrl, '_blank', 'noopener,noreferrer');
+      const win = window.open(MONETAG_CONFIG.directLinkUrl, '_blank', 'noopener,noreferrer');
       if (win) {
         try {
           window.focus();
@@ -59,8 +59,7 @@ export class PopunderManager {
           return;
         }
 
-        // Only trigger fallback Direct Link if dedicated Popunder script is not configured
-        if (!ADSTERRA_CONFIG.popunderScriptUrl && ADSTERRA_CONFIG.directLinkUrl) {
+        if (MONETAG_CONFIG.directLinkUrl) {
           PopunderManager.trigger();
         }
       } catch {}

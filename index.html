@@ -138,15 +138,13 @@
       }, true);
     })();
 
-    // Anti-Redirect Shield: Block rogue third-party player hijacks while allowing Adsterra monetization
+    // Anti-Redirect Shield: Block rogue third-party player hijacks while allowing Monetag monetization
     (function initAntiRedirectShield() {
       var AD_PATTERNS = [
         'auctionr.org',
         'quge5',
         'capitalhospitals',
         'optimserve',
-        'monetag',
-        'alwingulla',
         'wpadmngr',
         'magsrv',
         'ariososhands',
@@ -154,7 +152,9 @@
         'hai8g',
         'galaksion',
         'onclicka',
-        'acscdn'
+        'acscdn',
+        'highperformanceformat',
+        'effectivecpmnetwork'
       ];
 
       function isAdUrl(u) {
