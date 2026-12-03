@@ -26,8 +26,8 @@ const DownloadSelectorModal: React.FC<DownloadSelectorModalProps> = ({
   const downloadUrl = getDownloadUrl(item, 1, season, episode, imdbId);
 
   const handleDownload = () => {
-    triggerSmartlink();
     if (onOpenInAppDownload) {
+      triggerSmartlink();
       onOpenInAppDownload(downloadUrl, 'Direct High-Speed Server (Nxsha)');
     } else {
       window.open(downloadUrl, '_blank', 'noopener,noreferrer');

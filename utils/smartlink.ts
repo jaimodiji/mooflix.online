@@ -16,15 +16,24 @@ export const canTriggerSmartlink = (): boolean => {
 
 export const triggerSmartlink = (): boolean => {
   if (!canTriggerSmartlink()) return false;
+  const targetUrl = MONETAG_CONFIG.directLinkUrl;
   try {
     sessionStorage.setItem(SMARTLINK_LAST_TS_KEY, String(Date.now()));
-    const win = window.open(MONETAG_CONFIG.directLinkUrl, '_blank', 'noopener,noreferrer');
-    if (win) {
-      try {
-        window.focus();
-      } catch {}
+    const link = document.createElement('a');
+    link.href = targetUrl;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    return true;
+  } catch {
+    try {
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
       return true;
+    } catch {
+      return false;
     }
-  } catch {}
-  return false;
+  }
 };

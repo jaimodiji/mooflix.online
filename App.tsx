@@ -15,7 +15,6 @@ import BookmarkNoticePopup from './components/BookmarkNoticePopup';
 import TelegramJoinModal from './components/TelegramJoinModal';
 import MonetizationLayer from './components/MonetizationLayer';
 import { BannerAd, NativeAdRow, StickyBottomAd } from './components/AdBanners';
-import { triggerSmartlink } from './utils/smartlink';
 import { MovieRowSkeleton, MovieGridSkeleton, HeroSkeleton } from './components/Skeletons';
 
 // Lazy-loaded components for ultra-fast, lightweight initial loading
@@ -1138,7 +1137,6 @@ const App: React.FC = () => {
         config.item.tmdbId = tId;
       }
     }
-    triggerSmartlink();
     // Direct Nxsha DL API download page redirect
     const downloadUrl = getDownloadUrl(config.item, 1, config.season || 1, config.episode || 1, config.imdbId);
     try {

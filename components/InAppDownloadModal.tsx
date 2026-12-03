@@ -24,16 +24,6 @@ const InAppDownloadModal: React.FC<InAppDownloadModalProps> = ({
   const isMovie = item.type === 'movie';
   const iframeRef = useRef<HTMLIFrameElement>(null);
 
-  // Anti-Ad Popup Interceptor: Strictly block all unauthorized popups
-  useEffect(() => {
-    const originalOpen = window.open;
-    window.open = function () {
-      return null;
-    };
-    return () => {
-      window.open = originalOpen;
-    };
-  }, []);
 
   const handleReload = () => {
     setIsLoading(true);

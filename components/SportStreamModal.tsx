@@ -37,40 +37,8 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
   // Keep player container clean while sports stream is active
   useEffect(() => {
     document.body.classList.add('player-active');
-    const originalOpen = window.open;
-
-    const blockedOpen = function () {
-      return {
-        close: () => {},
-        closed: true,
-        focus: () => {},
-        blur: () => {},
-        postMessage: () => {},
-        location: { href: 'about:blank' },
-      } as any;
-    };
-
-    window.open = blockedOpen as any;
-    try {
-      if (window.top && window.top !== window) {
-        (window.top as any).open = blockedOpen;
-      }
-      if (window.parent && window.parent !== window) {
-        (window.parent as any).open = blockedOpen;
-      }
-    } catch {}
-
     return () => {
       document.body.classList.remove('player-active');
-      window.open = originalOpen;
-      try {
-        if (window.top && window.top !== window) {
-          (window.top as any).open = originalOpen;
-        }
-        if (window.parent && window.parent !== window) {
-          (window.parent as any).open = originalOpen;
-        }
-      } catch {}
     };
   }, []);
 

@@ -170,24 +170,6 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
     return bindFullscreenLandscapeLock();
   }, []);
 
-  // Ads Shield: Block unwanted popups / window.open
-  useEffect(() => {
-    const originalOpen = window.open;
-    const blockedOpen = function () {
-      return {
-        close: () => {},
-        closed: true,
-        focus: () => {},
-        blur: () => {},
-        postMessage: () => {},
-        location: { href: 'about:blank' },
-      } as any;
-    };
-    window.open = blockedOpen as any;
-    return () => {
-      window.open = originalOpen;
-    };
-  }, []);
 
   const handleSelectServer = (srvId: ServerKey) => {
     setServerError(null);
