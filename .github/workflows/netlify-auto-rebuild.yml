@@ -15,8 +15,12 @@ jobs:
           NETLIFY_BUILD_HOOK_URL: ${{ secrets.NETLIFY_BUILD_HOOK_URL }}
         run: |
           if [ -n "$NETLIFY_BUILD_HOOK_URL" ]; then
-            curl -fsS -X POST -d '{}' "$NETLIFY_BUILD_HOOK_URL"
-            echo "Triggered MooFlix Netlify automatic rebuild!"
+            HTTP_CODE=$(curl -sS -o /dev/null -w "%{http_code}" -X POST -d '{}' "$NETLIFY_BUILD_HOOK_URL" || echo "000")
+            if [ "$HTTP_CODE" -ge 200 ] && [ "$HTTP_CODE" -lt 300 ]; then
+              echo "Triggered MooFlix Netlify automatic rebuild (HTTP $HTTP_CODE)."
+            else
+              echo "Skipping Netlify rebuild: hook returned HTTP $HTTP_CODE (inactive or removed)."
+            fi
           else
-            echo "Optional: Add NETLIFY_BUILD_HOOK_URL in GitHub Repo Secrets to auto-rebuild static sitemaps every 12 hours."
+            echo "Optional: Add NETLIFY_BUILD_HOOK_URL in GitHub Repo Secrets to auto-rebuild on Netlify."
           fi
