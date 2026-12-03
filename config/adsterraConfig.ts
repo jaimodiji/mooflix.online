@@ -1,10 +1,9 @@
 /**
- * MooFlix Monetag Monetization Config
- * -----------------------------------
- * All legacy Adsterra units removed.
- * Active Monetag units:
- * 1) Monetag Tag Script (zone 12408961 -> https://al5sm.com/tag.min.js)
- * 2) Monetag Direct Link (https://uplcm.com/4/12408966)
+ * MooFlix Adsterra Monetization Config
+ * ------------------------------------
+ * Active Adsterra units:
+ * 1) Adsterra Tag Script (https://aarems.org/1/355d35dabc4ec20534e20fe7e93cdcb8)
+ * 2) Adsterra Direct Link (https://directyp.org/4/aa306f0abb04169d0969bfefd34b980b)
  */
 
 const readEnv = (key: string): string => {
@@ -16,15 +15,6 @@ const readEnv = (key: string): string => {
   }
 };
 
-export const MONETAG_CONFIG = {
-  tagZoneId: readEnv('VITE_MONETAG_ZONE_ID') || '12408961',
-  tagScriptUrl: readEnv('VITE_MONETAG_TAG_URL') || 'https://al5sm.com/tag.min.js',
-  directLinkUrl: readEnv('VITE_MONETAG_DIRECT_LINK') || 'https://uplcm.com/4/12408966',
-  smartlinkCooldownMs: 90 * 1000,
-  popunderCooldownMs: 120 * 1000,
-};
-
-// Backward-compatible export with all Adsterra ad units disabled
 export const ADSTERRA_CONFIG = {
   invokeHost: '',
   banner728x90Key: '',
@@ -38,13 +28,18 @@ export const ADSTERRA_CONFIG = {
   nativeScriptUrl: '',
   nativeContainerId: '',
   socialBarScriptUrl: '',
-  popunderScriptUrl: '',
-  directLinkUrl: MONETAG_CONFIG.directLinkUrl,
+  popunderScriptUrl:
+    readEnv('VITE_ADSTERRA_POPUNDER_URL') ||
+    'https://aarems.org/1/355d35dabc4ec20534e20fe7e93cdcb8',
+  directLinkUrl:
+    readEnv('VITE_ADSTERRA_DIRECT_LINK') ||
+    'https://directyp.org/4/aa306f0abb04169d0969bfefd34b980b',
   autoRefreshSeconds: 0,
-  smartlinkCooldownMs: MONETAG_CONFIG.smartlinkCooldownMs,
-  popunderCooldownMs: MONETAG_CONFIG.popunderCooldownMs,
+  smartlinkCooldownMs: 90 * 1000,
+  popunderCooldownMs: 120 * 1000,
 };
 
 export const getBannerScriptUrl = (_zoneKey: string, _explicitUrl?: string): string => '';
 
-export const hasAnyAdsterraUnitConfigured = (): boolean => false;
+export const hasAnyAdsterraUnitConfigured = (): boolean =>
+  Boolean(ADSTERRA_CONFIG.popunderScriptUrl || ADSTERRA_CONFIG.directLinkUrl);

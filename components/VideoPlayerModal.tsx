@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   Cloud,
@@ -355,10 +356,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     }
   }, [isResolving, embedUrl]);
 
-  return (
+  const modalContent = (
     <div
       ref={containerRef}
-      className="fixed inset-0 z-[999999] w-screen h-screen bg-black overflow-hidden flex flex-col select-none"
+      className="fixed inset-0 z-[999999] w-full bg-black overflow-hidden flex flex-col select-none"
       style={{
         backgroundColor: '#000000',
         color: '#ffffff',
@@ -448,12 +449,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
       {/* Bottom Server Bar */}
       <div
-        className="shrink-0 w-full bg-[#050507] border-t border-white/10 z-40"
+        className="shrink-0 w-full bg-[#050507] border-t border-white/10 z-50"
         style={{
-          paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+          paddingBottom: 'max(4px, env(safe-area-inset-bottom, 4px))',
         }}
       >
-        <div className="w-full max-w-5xl mx-auto px-2 sm:px-6 grid grid-cols-3 gap-2 sm:gap-4">
+        <div className="w-full max-w-5xl mx-auto px-2 sm:px-6 grid grid-cols-3 gap-1.5 sm:gap-4">
           {SERVERS.map((srv) => {
             const isSelected = currentServer === srv.id;
             return (
@@ -463,14 +464,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 data-server={srv.id}
                 onClick={() => handleSelectServer(srv.id)}
                 title={srv.tag}
-                className={`relative min-h-[46px] sm:min-h-[50px] px-2 sm:px-4 flex items-center justify-center gap-1.5 sm:gap-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap border-b-2 ${
+                className={`relative min-h-[44px] sm:min-h-[50px] px-1.5 sm:px-4 flex items-center justify-center gap-1 sm:gap-2 text-[11px] sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap border-b-2 touch-manipulation ${
                   isSelected
                     ? 'text-white border-[#e50914] bg-white/[0.04]'
                     : 'text-neutral-300 border-white/15 hover:text-white hover:border-white/35'
                 }`}
               >
                 <Cloud
-                  size={15}
+                  size={14}
                   className={`shrink-0 ${isSelected ? 'text-white fill-white' : 'text-neutral-300 fill-neutral-300'}`}
                 />
                 <span className="truncate">{srv.name}</span>
@@ -481,6 +482,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };
 
 export default VideoPlayerModal;

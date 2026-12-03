@@ -55,8 +55,16 @@ export const SportMatchCard: React.FC<SportMatchCardProps> = ({ match, onSelect 
 
   return (
     <div
+      role="button"
+      tabIndex={0}
       onClick={handleClick}
-      className="group relative rounded-2xl sm:rounded-3xl bg-[#0e0f18]/80 hover:bg-[#151726]/95 backdrop-blur-3xl border border-white/[0.12] hover:border-white/30 transition-all duration-300 cursor-pointer shadow-[inset_0_1px_1px_rgba(255,255,255,0.18),0_12px_40px_rgba(0,0,0,0.6)] hover:shadow-[inset_0_1px_2px_rgba(255,255,255,0.3),0_20px_50px_rgba(0,0,0,0.85)] active:scale-[0.985] flex flex-col justify-between overflow-hidden select-none"
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          handleClick();
+        }
+      }}
+      className="group relative rounded-2xl sm:rounded-3xl bg-[#0e0f18]/80 hover:bg-[#151726]/95 backdrop-blur-3xl border border-white/[0.12] hover:border-white/30 transition-all duration-300 cursor-pointer touch-manipulation shadow-[inset_0_1px_1px_rgba(255,255,255,0.18),0_12px_40px_rgba(0,0,0,0.6)] hover:shadow-[inset_0_1px_2px_rgba(255,255,255,0.3),0_20px_50px_rgba(0,0,0,0.85)] active:scale-[0.985] flex flex-col justify-between overflow-hidden select-none"
     >
       {/* iOS 27 Specular Ambient Glow underneath */}
       <div 

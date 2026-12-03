@@ -11,7 +11,6 @@ import {
   SPORT_DEFAULT_IMAGES
 } from '../services/sportsService';
 import SportStreamModal from './SportStreamModal';
-import { triggerSmartlink } from '../utils/smartlink';
 
 interface LiveSportsRowProps {
   onSeeAllSports: () => void;
@@ -188,11 +187,11 @@ export const LiveSportsRow: React.FC<LiveSportsRowProps> = ({ onSeeAllSports }) 
               return (
                 <div
                   key={match.id}
-                  onClick={() => {
-                    triggerSmartlink();
-                    setActiveMatch(match);
-                  }}
-                  className="group w-72 sm:w-80 bg-[#101017]/85 hover:bg-[#161622]/95 backdrop-blur-2xl border border-white/[0.08] hover:border-white/20 rounded-3xl overflow-hidden transition-all duration-300 cursor-pointer shrink-0 shadow-[0_10px_30px_rgba(0,0,0,0.5)] hover:shadow-[0_16px_45px_rgba(0,0,0,0.7)] flex flex-col justify-between select-none active:scale-[0.985]"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setActiveMatch(match)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveMatch(match); } }}
+                  className="group w-72 sm:w-80 bg-[#101017]/85 hover:bg-[#161622]/95 backdrop-blur-2xl border border-white/[0.08] hover:border-white/20 rounded-3xl overflow-hidden transition-all duration-300 cursor-pointer touch-manipulation shrink-0 shadow-[0_10px_30px_rgba(0,0,0,0.5)] hover:shadow-[0_16px_45px_rgba(0,0,0,0.7)] flex flex-col justify-between select-none active:scale-[0.985]"
                 >
                   {/* Proper Visible Image on Card */}
                   <div className="relative w-full aspect-[16/9] overflow-hidden bg-black/60">

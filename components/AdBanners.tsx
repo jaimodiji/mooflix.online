@@ -1,12 +1,12 @@
 import React, { memo } from 'react';
-import { MONETAG_CONFIG } from '../config/adsterraConfig';
+import { ADSTERRA_CONFIG } from '../config/adsterraConfig';
 
 export const AD_KEYS = {
   DESKTOP_LEADERBOARD_728x90: '',
   MOBILE_BANNER_320x50: '',
   NATIVE_RECTANGLE_300x250: '',
   BANNER_468x60: '',
-  SMARTLINK_DIRECT: MONETAG_CONFIG.directLinkUrl,
+  SMARTLINK_DIRECT: ADSTERRA_CONFIG.directLinkUrl,
 };
 
 interface AdsterraFrameUnitProps {

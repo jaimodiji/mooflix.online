@@ -38,7 +38,6 @@ import {
 import SportMatchCard from './SportMatchCard';
 import SportStreamModal from './SportStreamModal';
 import { BannerAd, NativeRectangleAd, NativeAdRow } from './AdBanners';
-import { triggerSmartlink } from '../utils/smartlink';
 
 interface SportsViewProps {
   onExploreMovies?: () => void;
@@ -248,20 +247,23 @@ export const SportsView: React.FC<SportsViewProps> = ({
 
   // Open Stream Player & synchronize browser URL to /sport/play?id=...
   const handleOpenStream = useCallback((targetMatch: APIMatch) => {
-    triggerSmartlink();
     setActiveMatch(targetMatch);
     if (typeof window !== 'undefined') {
       const playUrl = `/sport/play?id=${encodeURIComponent(targetMatch.id)}`;
-      window.history.pushState({ overlay: 'sport_player', matchId: targetMatch.id }, '', playUrl);
+      window.history.pushState(
+        { root: 'moflix_app', tab: 'sports', overlay: 'sport_player', matchId: targetMatch.id },
+        '',
+        playUrl
+      );
       document.title = `${targetMatch.title} - Live Stream Player`;
     }
   }, []);
 
-  // Close Stream Player & restore /sport URL cleanly
+  // Close Stream Player & restore /sports URL cleanly
   const handleCloseStream = useCallback(() => {
     setActiveMatch(null);
     if (typeof window !== 'undefined') {
-      window.history.replaceState({ root: 'moflix_app', tab: 'sports' }, '', '/sport');
+      window.history.replaceState({ root: 'moflix_app', tab: 'sports' }, '', '/sports');
       document.title = 'Live Sports & Matches - MooFlix';
     }
   }, []);
@@ -319,7 +321,7 @@ export const SportsView: React.FC<SportsViewProps> = ({
 
   // Direct deep link check on initial load (e.g. user visits /sport/play?id=...)
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || activeMatch) return;
     const path = window.location.pathname.toLowerCase();
     if (path === '/sport/play' || path === '/sports/play') {
       const id = new URLSearchParams(window.location.search).get('id');
@@ -700,8 +702,11 @@ export const SportsView: React.FC<SportsViewProps> = ({
                 {filteredChannels.map((ch) => (
                   <div
                     key={ch.id}
+                    role="button"
+                    tabIndex={0}
                     onClick={() => handleSelectChannel(ch)}
-                    className="group relative rounded-2xl sm:rounded-3xl bg-[#0e0f18]/80 hover:bg-[#151726]/95 backdrop-blur-3xl border border-white/[0.12] hover:border-white/30 transition-all duration-300 cursor-pointer shadow-[inset_0_1px_1px_rgba(255,255,255,0.18),0_12px_40px_rgba(0,0,0,0.6)] hover:shadow-[0_20px_50px_rgba(0,0,0,0.85)] active:scale-[0.985] flex flex-col justify-between overflow-hidden"
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleSelectChannel(ch); } }}
+                    className="group relative rounded-2xl sm:rounded-3xl bg-[#0e0f18]/80 hover:bg-[#151726]/95 backdrop-blur-3xl border border-white/[0.12] hover:border-white/30 transition-all duration-300 cursor-pointer touch-manipulation shadow-[inset_0_1px_1px_rgba(255,255,255,0.18),0_12px_40px_rgba(0,0,0,0.6)] hover:shadow-[0_20px_50px_rgba(0,0,0,0.85)] active:scale-[0.985] flex flex-col justify-between overflow-hidden"
                   >
                     <div className="relative aspect-[16/9] w-full bg-black/60 overflow-hidden flex items-center justify-center p-3">
                       <img

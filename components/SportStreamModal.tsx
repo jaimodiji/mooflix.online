@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   Tv,
@@ -93,6 +94,26 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     return bindFullscreenLandscapeLock();
   }, []);
 
+  // Listen for clean-stream proxy failover messages
+  useEffect(() => {
+    const handleStreamMessage = (event: MessageEvent) => {
+      try {
+        const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+        if (data && data.type === 'MOOFLIX_SPORTS_ERROR') {
+          if (streams.length > 1 && selectedStreamIndex + 1 < streams.length) {
+            setSelectedStreamIndex((prev) => prev + 1);
+            setLoading(true);
+            setIframeKey((k) => k + 1);
+          } else {
+            setLoading(false);
+          }
+        }
+      } catch {}
+    };
+    window.addEventListener('message', handleStreamMessage);
+    return () => window.removeEventListener('message', handleStreamMessage);
+  }, [streams.length, selectedStreamIndex]);
+
   useEffect(() => {
     const originalOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -145,10 +166,10 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
       : rawEmbedUrl
     : '';
 
-  return (
+  const modalContent = (
     <div
       ref={containerRef}
-      className="fixed inset-0 z-[999999] w-screen h-screen bg-black overflow-hidden flex flex-col items-center justify-between select-none"
+      className="fixed inset-0 z-[999999] w-full bg-black overflow-hidden flex flex-col items-center justify-between select-none"
       style={{
         backgroundColor: '#000000',
         color: '#ffffff',
@@ -293,7 +314,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
               allowFullScreen
               scrolling="no"
               referrerPolicy="no-referrer-when-downgrade"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture; web-share"
             />
           ) : !loading && (
             <div className="flex flex-col items-center justify-center h-full text-neutral-400 gap-2 p-6 text-center">
@@ -305,6 +326,8 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };
 
 export default SportStreamModal;

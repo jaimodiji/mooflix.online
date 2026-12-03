@@ -1,20 +1,20 @@
-import { MONETAG_CONFIG } from '../config/adsterraConfig';
+import { ADSTERRA_CONFIG } from '../config/adsterraConfig';
 import { triggerSmartlink } from './smartlink';
 
-const POPUNDER_LAST_TS_KEY = 'mooflix_monetag_pop_ts';
+const POPUNDER_LAST_TS_KEY = 'mooflix_adsterra_pop_ts';
 
 /**
- * Monetag Direct-Link Cooldown Helper
- * Popunders on normal page clicks are handled natively by Monetag Tag (zone 12408961).
+ * Adsterra Direct-Link Cooldown Helper
+ * Popunders on normal browsing are handled natively by the Adsterra script tag.
  */
 export class PopunderManager {
   public static canTrigger(): boolean {
     if (typeof window === 'undefined') return false;
     if (document.body.classList.contains('player-active')) return false;
-    if (!MONETAG_CONFIG.directLinkUrl) return false;
+    if (!ADSTERRA_CONFIG.directLinkUrl) return false;
     try {
       const last = Number(sessionStorage.getItem(POPUNDER_LAST_TS_KEY) || '0');
-      return Date.now() - last >= MONETAG_CONFIG.popunderCooldownMs;
+      return Date.now() - last >= ADSTERRA_CONFIG.popunderCooldownMs;
     } catch {
       return false;
     }
@@ -32,7 +32,6 @@ export class PopunderManager {
     _getIsDisabled?: () => boolean,
     _getIsPlayerActive?: () => boolean
   ) {
-    // Intentionally disabled: Monetag Tag script (zone 12408961) handles popunders natively.
-    // Attaching a second global click window.open() listener conflicts with Monetag Tag and stalls ads.
+    // Intentionally disabled: Adsterra tag script handles popunders natively without click hijacking.
   }
 }
