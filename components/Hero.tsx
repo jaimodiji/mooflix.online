@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Play, Info, Plus, Check, Volume2, VolumeX } from 'lucide-react';
 import { ContentItem } from '../types';
-import { fetchTrailerKey } from '../services/tmdbService';
+import { fetchTrailerKey, isSlowNetwork } from '../services/tmdbService';
 
 interface HeroProps {
   item: ContentItem;
@@ -27,46 +27,48 @@ export const Hero: React.FC<HeroProps> = ({
   const [isMuted, setIsMuted] = useState(true);
   const iframeRef = useRef<HTMLIFrameElement>(null);
 
-  if (!item) return null;
-
   // Sync Watch Later status from localStorage
   useEffect(() => {
+    if (!item) return;
     try {
       const list = JSON.parse(localStorage.getItem('moflix_watchlist') || '[]');
       setIsInWatchLater(list.some((i: any) => String(i.id) === String(item.id)));
     } catch {
       setIsInWatchLater(false);
     }
-  }, [item.id]);
+  }, [item?.id]);
 
-  // Fetch Trailer Key for background playback
+  // Fetch Trailer Key for background playback ONLY on fast desktop connections after page settles
   useEffect(() => {
+    if (!item) return;
     let isCurrent = true;
     setIsTrailerLoaded(false);
     setTrailerKey(null);
 
+    if (typeof window === 'undefined' || window.innerWidth < 768 || isSlowNetwork()) {
+      return;
+    }
+
     const loadTrailer = async () => {
       try {
         const key = await fetchTrailerKey(item.tmdbId || item.id, item.type);
-        if (isCurrent && key) {
-          // Slight delay to allow backdrop image to render smoothly first
-          setTimeout(() => {
-            if (isCurrent) {
-              setTrailerKey(key);
-            }
-          }, 800);
+        if (isCurrent && key && window.scrollY < 260) {
+          setTrailerKey(key);
         }
-      } catch (err) {
-        console.warn('Hero trailer fetch failed:', err);
+      } catch {
+        // Silent fail; backdrop stays visible
       }
     };
 
-    loadTrailer();
+    const timer = window.setTimeout(loadTrailer, 2200);
 
     return () => {
       isCurrent = false;
+      window.clearTimeout(timer);
     };
-  }, [item.id, item.tmdbId, item.type]);
+  }, [item?.id, item?.tmdbId, item?.type]);
+
+  if (!item) return null;
 
   const toggleMute = () => {
     const nextMuted = !isMuted;
@@ -123,6 +125,9 @@ export const Hero: React.FC<HeroProps> = ({
             key={item.id}
             src={item.backdrop} 
             alt={item.title} 
+            loading="eager"
+            decoding="async"
+            fetchPriority="high"
             className="w-full h-full object-cover object-top sm:object-center brightness-[0.65] sm:brightness-[0.70] scale-[1.01] transition-transform duration-1000" 
             referrerPolicy="no-referrer"
           />
@@ -168,6 +173,8 @@ export const Hero: React.FC<HeroProps> = ({
                   className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                   referrerPolicy="no-referrer"
                   loading="eager"
+                  decoding="async"
+                  fetchPriority="high"
                 />
               </div>
             )}

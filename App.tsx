@@ -40,8 +40,6 @@ import {
   fetchTVShows, 
   fetchAnime,
   searchContent,
-  fetchTitleLogo,
-  fetchImdbId,
   fetchContentByGenre,
   fetchContentItemById,
   isIndianSerial,
@@ -96,7 +94,22 @@ const App: React.FC = () => {
     if (firstSegment === 'sports' || firstSegment === 'sport' || firstSegment === 'live') return 'sports';
     return 'home';
   });
-  const [loading, setLoading] = useState(true);
+  const HOME_LS_KEY = 'moflix_ls_home_v5';
+  const HOME_LS_TTL = 30 * 60 * 1000;
+  const readHomeLocalCache = (): Record<string, any> | null => {
+    try {
+      const raw = localStorage.getItem(HOME_LS_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.ts && (Date.now() - parsed.ts < HOME_LS_TTL) && Array.isArray(parsed.trending) && parsed.trending.length > 0) {
+        return parsed;
+      }
+    } catch {}
+    return null;
+  };
+  const initialLsHome = useRef<Record<string, any> | null>(readHomeLocalCache()).current;
+
+  const [loading, setLoading] = useState(() => !initialLsHome && !sessionStorage.getItem('moflix_cache_trending_v4'));
   const [selectedGenre, setSelectedGenre] = useState<number | string | null>(null);
   
   // Wipe any legacy colliding cache entries and purge stale active tab memory
@@ -109,11 +122,26 @@ const App: React.FC = () => {
     });
   } catch {}
 
-  const [trending, setTrending] = useState<ContentItem[]>(() => JSON.parse(sessionStorage.getItem('moflix_cache_trending_v4') || '[]'));
-  const [top10Movies, setTop10Movies] = useState<ContentItem[]>(() => JSON.parse(sessionStorage.getItem('moflix_cache_top10movies_v4') || '[]'));
-  const [top10Series, setTop10Series] = useState<ContentItem[]>(() => JSON.parse(sessionStorage.getItem('moflix_cache_top10series_v4') || '[]'));
-  const [trendingMovies, setTrendingMovies] = useState<ContentItem[]>(() => JSON.parse(sessionStorage.getItem('moflix_cache_trending_movies_v4') || '[]'));
-  const [trendingSeries, setTrendingSeries] = useState<ContentItem[]>(() => JSON.parse(sessionStorage.getItem('moflix_cache_trending_series_v4') || '[]'));
+  const [trending, setTrending] = useState<ContentItem[]>(() => {
+    const s = sessionStorage.getItem('moflix_cache_trending_v4');
+    return s ? JSON.parse(s) : (initialLsHome?.trending || []);
+  });
+  const [top10Movies, setTop10Movies] = useState<ContentItem[]>(() => {
+    const s = sessionStorage.getItem('moflix_cache_top10movies_v4');
+    return s ? JSON.parse(s) : (initialLsHome?.top10Movies || []);
+  });
+  const [top10Series, setTop10Series] = useState<ContentItem[]>(() => {
+    const s = sessionStorage.getItem('moflix_cache_top10series_v4');
+    return s ? JSON.parse(s) : (initialLsHome?.top10Series || []);
+  });
+  const [trendingMovies, setTrendingMovies] = useState<ContentItem[]>(() => {
+    const s = sessionStorage.getItem('moflix_cache_trending_movies_v4');
+    return s ? JSON.parse(s) : (initialLsHome?.trendingMovies || []);
+  });
+  const [trendingSeries, setTrendingSeries] = useState<ContentItem[]>(() => {
+    const s = sessionStorage.getItem('moflix_cache_trending_series_v4');
+    return s ? JSON.parse(s) : (initialLsHome?.trendingSeries || []);
+  });
   const [continueWatching, setContinueWatching] = useState<ContinueWatchingItem[]>(() => {
     try {
       return JSON.parse(localStorage.getItem('moflix_continue_watching') || '[]');
@@ -121,11 +149,17 @@ const App: React.FC = () => {
       return [];
     }
   });
-  const [genreData, setGenreData] = useState<Record<string, ContentItem[]>>(() => JSON.parse(sessionStorage.getItem('moflix_cache_genredata') || '{}'));
-  const [shuffledRows, setShuffledRows] = useState<string[]>(() => JSON.parse(sessionStorage.getItem('moflix_cache_shuffled_rows') || '[]'));
+  const [genreData, setGenreData] = useState<Record<string, ContentItem[]>>(() => {
+    const s = sessionStorage.getItem('moflix_cache_genredata');
+    return s ? JSON.parse(s) : (initialLsHome?.genreData || {});
+  });
+  const [shuffledRows, setShuffledRows] = useState<string[]>(() => {
+    const s = sessionStorage.getItem('moflix_cache_shuffled_rows');
+    return s ? JSON.parse(s) : (initialLsHome?.shuffledRows || []);
+  });
   
   // Endless Home Genres state
-  const [homeGenresLoadedCount, setHomeGenresLoadedCount] = useState(() => Number(sessionStorage.getItem('moflix_cache_home_genres_count') || '8'));
+  const [homeGenresLoadedCount, setHomeGenresLoadedCount] = useState(() => Number(sessionStorage.getItem('moflix_cache_home_genres_count') || (initialLsHome?.shuffledRows ? '6' : '6')));
   const [isLoadingMoreHomeGenres, setIsLoadingMoreHomeGenres] = useState(false);
   const homeBottomObserver = useRef<IntersectionObserver | null>(null);
 
@@ -138,8 +172,6 @@ const App: React.FC = () => {
 
   // Hero Featured Item (Randomized fresh movie/series on every page load/refresh)
   const [heroIndex, setHeroIndex] = useState(() => Math.floor(Math.random() * 15));
-  const [heroLogos, setHeroLogos] = useState<Record<string, string>>(() => JSON.parse(sessionStorage.getItem('moflix_cache_herologos') || '{}'));
-  const [heroImdbIds, setHeroImdbIds] = useState<Record<string, string>>(() => JSON.parse(sessionStorage.getItem('moflix_cache_heroimdb') || '{}'));
 
   const [moviesList, setMoviesList] = useState<ContentItem[]>(() => JSON.parse(sessionStorage.getItem('moflix_cache_movies_list') || '[]'));
   const [seriesList, setSeriesList] = useState<ContentItem[]>(() => JSON.parse(sessionStorage.getItem('moflix_cache_series_list') || '[]'));
@@ -152,6 +184,7 @@ const App: React.FC = () => {
   const [selectedItem, setSelectedItem] = useState<ContentItem | null>(null);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [activePlayerConfig, setActivePlayerConfig] = useState<PlayConfig | null>(null);
+  const [isSportsPlayerActive, setIsSportsPlayerActive] = useState(false);
   const [pendingPlayerSelect, setPendingPlayerSelect] = useState<{
     item: ContentItem;
     season?: number;
@@ -633,11 +666,13 @@ const App: React.FC = () => {
     }
   }, [trending.length]);
 
-  // Keep-alive Heartbeat: Pings /api/health every 40s to keep Cloud Run active and prevent "App has been paused"
+  // Keep-alive Heartbeat when tab is visible
   useEffect(() => {
     const keepAlive = setInterval(() => {
-      fetch('/api/health').catch(() => {});
-    }, 40000);
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        fetch('/api/health').catch(() => {});
+      }
+    }, 60000);
     return () => clearInterval(keepAlive);
   }, []);
 
@@ -655,94 +690,137 @@ const App: React.FC = () => {
     if (node) observer.current.observe(node);
   }, [loading, isFetchingMore, activeTab]);
 
-  // Initial Home Page Data Sync
+  // Progressive scroll-loader for extra Home genre rows (loads batches of 6 beyond initial 6)
+  const loadMoreHomeGenres = useCallback(async () => {
+    if (isLoadingMoreHomeGenres || homeGenresLoadedCount >= Math.min(18, GENRE_MAP.length)) return;
+    setIsLoadingMoreHomeGenres(true);
+    try {
+      const nextSlice = GENRE_MAP.slice(homeGenresLoadedCount, Math.min(18, homeGenresLoadedCount + 6));
+      if (nextSlice.length === 0) return;
+      const results = await Promise.all(nextSlice.map(g => fetchContentByGenre(g.id, 1)));
+      setGenreData(prev => {
+        const nextMap = { ...prev };
+        nextSlice.forEach((g, idx) => {
+          if (results[idx] && results[idx].length > 0) {
+            nextMap[g.name] = results[idx];
+          }
+        });
+        try { sessionStorage.setItem('moflix_cache_genredata', JSON.stringify(nextMap)); } catch {}
+        return nextMap;
+      });
+      setShuffledRows(prev => {
+        const existing = new Set(prev);
+        const added = nextSlice
+          .map(g => `genre_${g.name}`)
+          .filter((key, idx) => results[idx] && results[idx].length > 0 && !existing.has(key));
+        const nextRows = [...prev, ...added];
+        try { sessionStorage.setItem('moflix_cache_shuffled_rows', JSON.stringify(nextRows)); } catch {}
+        return nextRows;
+      });
+      const nextCount = homeGenresLoadedCount + nextSlice.length;
+      setHomeGenresLoadedCount(nextCount);
+      try { sessionStorage.setItem('moflix_cache_home_genres_count', String(nextCount)); } catch {}
+    } finally {
+      setIsLoadingMoreHomeGenres(false);
+    }
+  }, [isLoadingMoreHomeGenres, homeGenresLoadedCount]);
+
+  const homeBottomRef = useCallback((node: HTMLDivElement | null) => {
+    if (homeBottomObserver.current) homeBottomObserver.current.disconnect();
+    if (!node || activeTab !== 'home') return;
+    homeBottomObserver.current = new IntersectionObserver(
+      entries => {
+        if (entries[0].isIntersecting) {
+          loadMoreHomeGenres();
+        }
+      },
+      { rootMargin: '600px' }
+    );
+    homeBottomObserver.current.observe(node);
+  }, [activeTab, loadMoreHomeGenres]);
+
+  // Initial Home Page Data Sync — parallel core + first 6 genres, zero unused waterfalls
   const initData = async (force = false) => {
     const hasCache = trending.length > 0;
     if (!hasCache || force) setLoading(true);
 
     try {
+      const initialGenreCount = 6;
+      const initialGenresList = GENRE_MAP.slice(0, initialGenreCount);
+
+      // Fire core rows and initial 6 genres concurrently
+      const genresPromise = Promise.all(initialGenresList.map(g => fetchContentByGenre(g.id, 1)));
+
       const [t, tm, ts, trendMovies, trendSeries] = await Promise.all([
-        fetchTrending(), 
-        fetchTop10Movies(), 
+        fetchTrending(),
+        fetchTop10Movies(),
         fetchTop10Series(),
         fetchTrendingMovies(),
-        fetchTrendingSeries()
+        fetchTrendingSeries(),
       ]);
-      
-      setTrending(t); 
-      setTop10Movies(tm); 
+
+      setTrending(t);
+      setTop10Movies(tm);
       setTop10Series(ts);
       setTrendingMovies(trendMovies);
       setTrendingSeries(trendSeries);
-      sessionStorage.setItem('moflix_cache_trending_v4', JSON.stringify(t));
-      sessionStorage.setItem('moflix_cache_top10movies_v4', JSON.stringify(tm));
-      sessionStorage.setItem('moflix_cache_top10series_v4', JSON.stringify(ts));
-      sessionStorage.setItem('moflix_cache_trending_movies_v4', JSON.stringify(trendMovies));
-      sessionStorage.setItem('moflix_cache_trending_series_v4', JSON.stringify(trendSeries));
+      setLoading(false);
 
-      // Continue watching has zero mock seeds by default (strictly populated by real user playback)
+      try {
+        sessionStorage.setItem('moflix_cache_trending_v4', JSON.stringify(t));
+        sessionStorage.setItem('moflix_cache_top10movies_v4', JSON.stringify(tm));
+        sessionStorage.setItem('moflix_cache_top10series_v4', JSON.stringify(ts));
+        sessionStorage.setItem('moflix_cache_trending_movies_v4', JSON.stringify(trendMovies));
+        sessionStorage.setItem('moflix_cache_trending_series_v4', JSON.stringify(trendSeries));
+      } catch {}
 
-      // Fetch logos and IMDb IDs for top items in carousel
-      const topItems = t.slice(0, 6);
-      const [logos, imdbIds] = await Promise.all([
-        Promise.all(topItems.map(item => fetchTitleLogo(item.id, item.type))),
-        Promise.all(topItems.map(item => fetchImdbId(item.id, item.type)))
-      ]);
-      const logoMap: Record<string, string> = {};
-      const imdbMap: Record<string, string> = {};
-      logos.forEach((url, idx) => {
-        if (url) logoMap[topItems[idx].id] = url;
-      });
-      imdbIds.forEach((id, idx) => {
-        if (id) imdbMap[topItems[idx].id] = id;
-      });
-      setHeroLogos(logoMap);
-      setHeroImdbIds(imdbMap);
-      sessionStorage.setItem('moflix_cache_herologos', JSON.stringify(logoMap));
-      sessionStorage.setItem('moflix_cache_heroimdb', JSON.stringify(imdbMap));
-
-      // Fetch complete set of 18 core genres once (No endless looping)
-      const initialCount = 18;
+      const genreResults = await genresPromise;
       const genres: Record<string, ContentItem[]> = {};
-      const genresToLoad = GENRE_MAP.slice(0, initialCount);
-      const genrePromises = genresToLoad.map(g => fetchContentByGenre(g.id, 1));
-      const genreResults = await Promise.all(genrePromises);
-      
-      genresToLoad.forEach((g, idx) => {
+      initialGenresList.forEach((g, idx) => {
         if (genreResults[idx] && genreResults[idx].length > 0) {
           genres[g.name] = genreResults[idx];
         }
       });
-      
-      setGenreData(genres);
-      sessionStorage.setItem('moflix_cache_genredata', JSON.stringify(genres));
-      setHomeGenresLoadedCount(initialCount);
 
       const genreKeys = Object.keys(genres).map(name => `genre_${name}`);
-
-      // Feature Movie Trending, Series Trending, Top 10, then all genres
       const rowKeys = [
         'trending_movies',
         'trending_series',
         'top10movies',
         'top10series',
-        ...genreKeys
+        ...genreKeys,
       ];
-      
-      setShuffledRows(rowKeys);
-      sessionStorage.setItem('moflix_cache_shuffled_rows', JSON.stringify(rowKeys));
-      
-    } catch (err) { 
-      if (!hasCache) setError("Synchronization failed. Please check your network."); 
-    } finally { 
-      setLoading(false); 
+
+      setGenreData(prev => ({ ...prev, ...genres }));
+      setShuffledRows(prev => {
+        const extra = prev.filter(k => k.startsWith('genre_') && !rowKeys.includes(k));
+        return [...rowKeys, ...extra];
+      });
+      setHomeGenresLoadedCount(prev => Math.max(prev, initialGenreCount));
+
+      try {
+        sessionStorage.setItem('moflix_cache_genredata', JSON.stringify(genres));
+        sessionStorage.setItem('moflix_cache_shuffled_rows', JSON.stringify(rowKeys));
+        localStorage.setItem(HOME_LS_KEY, JSON.stringify({
+          ts: Date.now(),
+          trending: t,
+          top10Movies: tm,
+          top10Series: ts,
+          trendingMovies: trendMovies,
+          trendingSeries: trendSeries,
+          genreData: genres,
+          shuffledRows: rowKeys,
+        }));
+      } catch {}
+    } catch (err) {
+      if (!hasCache) setError("Synchronization failed. Please check your network.");
+    } finally {
+      setLoading(false);
     }
   };
 
   useEffect(() => {
     initData();
-
-
   }, []);
 
   // Helper to find genre ID from row display name
@@ -1261,8 +1339,6 @@ const App: React.FC = () => {
                       item={trending[heroIndex] || trending[0]} 
                       onWatch={handleWatch} 
                       onDetails={handleItemClick}
-                      customLogoUrl={heroLogos[(trending[heroIndex] || trending[0])?.id]}
-                      imdbId={heroImdbIds[(trending[heroIndex] || trending[0])?.id]}
                     />
                   ) : (
                     <HeroSkeleton />
@@ -1304,6 +1380,7 @@ const App: React.FC = () => {
                                 key="trending_movies"
                                 title="Trending Movies" 
                                 items={onlyMovies} 
+                                priorityFirstCards
                                 onItemClick={handleItemClick} 
                                 onExploreAll={() => handleOpenExplore({
                                   id: 'trending_movies',
@@ -1386,6 +1463,11 @@ const App: React.FC = () => {
                         );
                       })}
                       <NativeAdRow />
+                      {homeGenresLoadedCount < Math.min(18, GENRE_MAP.length) && (
+                        <div ref={homeBottomRef} className="py-2">
+                          {isLoadingMoreHomeGenres && <MovieRowSkeleton title="Loading More..." count={6} />}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1479,6 +1561,7 @@ const App: React.FC = () => {
                   <SportsView 
                     onExploreMovies={() => handleNavigate('movies')}
                     onExploreSeries={() => handleNavigate('series')}
+                    onPlayerActiveChange={setIsSportsPlayerActive}
                   />
                 )}
               </React.Suspense>
@@ -1644,8 +1727,8 @@ const App: React.FC = () => {
           )}
 
           {/* Global Adsterra Social Bar, Popunder & Sticky Bottom Banner */}
-          <MonetizationLayer isPlayerActive={Boolean(activePlayerConfig)} />
-          {!activePlayerConfig && <StickyBottomAd />}
+          <MonetizationLayer isPlayerActive={Boolean(activePlayerConfig) || isSportsPlayerActive} />
+          {!activePlayerConfig && !isSportsPlayerActive && <StickyBottomAd />}
 
           {!exploreCategory && (
             <BottomNav 

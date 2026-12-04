@@ -7,12 +7,14 @@ interface MovieCardProps {
   item: ContentItem;
   onClick: (item: ContentItem) => void;
   aspectRatio?: 'landscape' | 'portrait';
+  priority?: boolean;
 }
 
 const MovieCardComponent: React.FC<MovieCardProps> = ({ 
   item, 
   onClick, 
-  aspectRatio = 'portrait' 
+  aspectRatio = 'portrait',
+  priority = false 
 }) => {
   const isLandscape = aspectRatio === 'landscape';
   const imageSource = isLandscape 
@@ -30,11 +32,11 @@ const MovieCardComponent: React.FC<MovieCardProps> = ({
       onClick={() => onClick(item)}
     >
       <div className={`relative ${isLandscape ? 'aspect-video' : 'aspect-[2/3]'} w-full bg-[#161616] overflow-hidden`}>
-        {/* Custom Lazy Image with Low-Quality Image Placeholder (LQIP) and Blur-Up transition */}
         <LazyImage 
           src={imageSource} 
           alt={item.title} 
           aspectRatio={isLandscape ? 'landscape' : 'portrait'}
+          priority={priority}
           className="group-hover:scale-105 transition-transform duration-500 ease-out" 
           fallbackText={item.title}
         />

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   Tv,
+  RefreshCw,
 } from 'lucide-react';
 import {
   APIMatch,
@@ -19,6 +20,18 @@ interface SportStreamModalProps {
   onClose: () => void;
 }
 
+const PROXIED_SPORTS_HOSTS = [
+  'bintv-sources',
+  'taifood-blog',
+  'modiplay',
+  'ondemand.st',
+  'damitv.st',
+  'ppv.st',
+  'ehgembxe.cfd',
+  'shoewiki.click',
+  'streamed.pk',
+];
+
 export const SportStreamModal: React.FC<SportStreamModalProps> = ({
   match,
   onClose,
@@ -31,6 +44,9 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
   const [loading, setLoading] = useState<boolean>(true);
   const [iframeKey, setIframeKey] = useState<number>(0);
   const [isFeedMenuOpen, setIsFeedMenuOpen] = useState<boolean>(false);
+  const [bypassProxy, setBypassProxy] = useState<boolean>(false);
+  const [streamTimedOut, setStreamTimedOut] = useState<boolean>(false);
+  const failedIndicesRef = useRef<Set<number>>(new Set());
 
   const ppv = match.rawPpvStream;
   const timeInfo = formatMatchTime(match.date, ppv?.starts_at);
@@ -43,10 +59,13 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     };
   }, []);
 
-  // Load streams for the match (always starts on Server 1, no automatic switching)
+  // Load streams for the match
   useEffect(() => {
     let isMounted = true;
     setLoading(true);
+    setStreamTimedOut(false);
+    setBypassProxy(false);
+    failedIndicesRef.current = new Set();
 
     fetchAllStreamsForMatch(match).then((sources) => {
       if (!isMounted) return;
@@ -58,7 +77,6 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
       }));
       setStreams(normalized);
       setSelectedStreamIndex(0);
-      setLoading(false);
     });
 
     return () => {
@@ -66,14 +84,36 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     };
   }, [match]);
 
-  // Clear loading overlay after 8s if iframe doesn't fire onLoad (without switching server)
+  const advanceToNextServer = useCallback(() => {
+    if (streams.length === 0) {
+      setLoading(false);
+      setStreamTimedOut(true);
+      return;
+    }
+
+    failedIndicesRef.current.add(selectedStreamIndex);
+    const nextIdx = streams.findIndex((_, idx) => !failedIndicesRef.current.has(idx));
+
+    if (nextIdx !== -1) {
+      setSelectedStreamIndex(nextIdx);
+      setLoading(true);
+      setStreamTimedOut(false);
+      setIframeKey((k) => k + 1);
+      return;
+    }
+
+    setLoading(false);
+    setStreamTimedOut(true);
+  }, [streams, selectedStreamIndex]);
+
+  // Fast 10s watchdog so mobile never hangs on "took too long to respond"
   useEffect(() => {
     if (!loading || streams.length === 0) return;
     const timeoutId = setTimeout(() => {
-      setLoading(false);
-    }, 8000);
+      advanceToNextServer();
+    }, 10000);
     return () => clearTimeout(timeoutId);
-  }, [loading, streams.length, selectedStreamIndex, iframeKey]);
+  }, [loading, streams.length, selectedStreamIndex, iframeKey, bypassProxy, advanceToNextServer]);
 
   const handleClose = useCallback(() => {
     if (document.fullscreenElement) {
@@ -100,19 +140,13 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
       try {
         const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
         if (data && data.type === 'MOOFLIX_SPORTS_ERROR') {
-          if (streams.length > 1 && selectedStreamIndex + 1 < streams.length) {
-            setSelectedStreamIndex((prev) => prev + 1);
-            setLoading(true);
-            setIframeKey((k) => k + 1);
-          } else {
-            setLoading(false);
-          }
+          advanceToNextServer();
         }
       } catch {}
     };
     window.addEventListener('message', handleStreamMessage);
     return () => window.removeEventListener('message', handleStreamMessage);
-  }, [streams.length, selectedStreamIndex]);
+  }, [advanceToNextServer]);
 
   useEffect(() => {
     const originalOverflow = document.body.style.overflow;
@@ -143,18 +177,13 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     rawEmbedUrl = rawEmbedUrl.replace('/player/jw/?', '/player/hls/?v=542&');
   }
 
-  // Only route hosts that inject popups/ad-scripts or sandbox blockers through /api/clean-stream.
-  // damitv.st, ondemand.st & ppv.st require their own origin (for dtk token & /c/*.m3u8 HLS access)
-  // and already ship without third-party ad network scripts.
+  // Route sports embed hosts through /api/clean-stream by default so mobile carriers/ISPs
+  // that block .st / .cfd domains never trigger "took too long to respond"
   const shouldCleanProxy = (() => {
-    if (!rawEmbedUrl || !rawEmbedUrl.startsWith('http')) return false;
+    if (bypassProxy || !rawEmbedUrl || !rawEmbedUrl.startsWith('http')) return false;
     try {
       const host = new URL(rawEmbedUrl).hostname.toLowerCase();
-      return (
-        host.includes('bintv-sources') ||
-        host.includes('taifood-blog') ||
-        host.includes('modiplay')
-      );
+      return PROXIED_SPORTS_HOSTS.some((h) => host.includes(h));
     } catch {
       return false;
     }
@@ -169,6 +198,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
   const modalContent = (
     <div
       ref={containerRef}
+      data-mooflix-player="true"
       className="fixed inset-0 z-[999999] w-full bg-black overflow-hidden flex flex-col items-center justify-between select-none"
       style={{
         backgroundColor: '#000000',
@@ -246,8 +276,10 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
                         key={s.id || idx}
                         type="button"
                         onClick={() => {
+                          failedIndicesRef.current.delete(idx);
                           setSelectedStreamIndex(idx);
                           setIsFeedMenuOpen(false);
+                          setStreamTimedOut(false);
                           setLoading(true);
                           setIframeKey((k) => k + 1);
                         }}
@@ -284,7 +316,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
 
       {/* Main Player Area */}
       <div className="relative w-full flex-1 flex items-center justify-center overflow-hidden bg-black">
-        <div className="relative w-full aspect-video md:h-full md:aspect-auto max-h-[100vh] bg-black flex items-center justify-center">
+        <div className="relative w-full aspect-video md:h-full md:aspect-auto max-h-full bg-black flex items-center justify-center">
           {loading && (
             <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black gap-2 text-white pointer-events-none p-4">
               <div className="w-8 h-8 sm:w-10 sm:h-10 border-3 border-white/20 border-t-[#e50914] rounded-full animate-spin" />
@@ -295,10 +327,46 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
             </div>
           )}
 
+          {streamTimedOut && (
+            <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/95 gap-3 text-white p-5 text-center">
+              <p className="text-sm sm:text-base font-bold text-white">
+                Server {selectedStreamIndex + 1} did not respond in time
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    failedIndicesRef.current = new Set();
+                    setStreamTimedOut(false);
+                    setLoading(true);
+                    setIframeKey((k) => k + 1);
+                  }}
+                  className="px-3.5 py-2 rounded-lg bg-[#e50914] hover:bg-red-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw size={13} />
+                  <span>Retry Server</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    failedIndicesRef.current = new Set();
+                    setBypassProxy((prev) => !prev);
+                    setStreamTimedOut(false);
+                    setLoading(true);
+                    setIframeKey((k) => k + 1);
+                  }}
+                  className="px-3.5 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold cursor-pointer border border-white/20"
+                >
+                  {bypassProxy ? 'Use Proxy Mode' : 'Try Direct Mode'}
+                </button>
+              </div>
+            </div>
+          )}
+
           {cleanEmbedUrl ? (
             <iframe
               ref={iframeRef}
-              key={`sports-player-${selectedStreamIndex}-${iframeKey}`}
+              key={`sports-player-${selectedStreamIndex}-${iframeKey}-${bypassProxy ? 'direct' : 'proxy'}`}
               src={cleanEmbedUrl}
               title={`${match.title} - Server ${selectedStreamIndex + 1}`}
               className="w-full h-full border-0 block bg-black"
@@ -309,8 +377,11 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
                 outline: 'none',
                 display: 'block',
               }}
-              onLoad={() => setLoading(false)}
-              onError={() => setLoading(false)}
+              onLoad={() => {
+                setLoading(false);
+                setStreamTimedOut(false);
+              }}
+              onError={() => advanceToNextServer()}
               allowFullScreen
               scrolling="no"
               referrerPolicy="no-referrer-when-downgrade"

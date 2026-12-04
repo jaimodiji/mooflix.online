@@ -57,6 +57,18 @@
   force = true
 
 [[redirects]]
+  from = "/js/hls.min.js"
+  to = "/.netlify/functions/api"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/js/p2pml.min.js"
+  to = "/.netlify/functions/api"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/rss"
   to = "/rss.xml"
   status = 301

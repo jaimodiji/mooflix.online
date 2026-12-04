@@ -308,10 +308,71 @@ async function buildStaticSportsFallback(origin: string, env: EdgeEnv) {
   return { success: true, isFallback: true, timestamp: Math.floor(Date.now() / 1000), streams };
 }
 
+function normalizeSportsKey(name: string): string {
+  return (name || "")
+    .toLowerCase()
+    .replace(/\b(live|hd|sd|stream|match|channel|24\/7)\b/g, "")
+    .replace(/[^a-z0-9]/g, "");
+}
+
+function mergePpvIntoOndemand(ondemandData: any, ppvData: any): any {
+  if (!ppvData || !Array.isArray(ppvData.streams)) return ondemandData;
+  const ppvIndex = new Map<string, any[]>();
+
+  for (const cat of ppvData.streams) {
+    for (const s of cat?.streams || []) {
+      const key = normalizeSportsKey(s?.name || "");
+      if (!key) continue;
+      const list = ppvIndex.get(key) || [];
+      const embedUrl = s?.iframe || s?.embed || "";
+      if (embedUrl) {
+        list.push({
+          source: "ppv",
+          id: `ppv-${s.id || list.length + 1}`,
+          name: "PPV Backup HD",
+          hd: 1,
+          embed: embedUrl,
+        });
+      }
+      for (const src of s?.sources || []) {
+        if (src?.embed) {
+          list.push({
+            source: "ppv",
+            id: `ppv-src-${src.id || list.length + 1}`,
+            name: src.name || "PPV Backup HD",
+            hd: src.hd ?? 1,
+            embed: src.embed,
+          });
+        }
+      }
+      if (list.length > 0) ppvIndex.set(key, list);
+    }
+  }
+
+  const enrichedCategories = (ondemandData.streams || []).map((cat: any) => ({
+    ...cat,
+    streams: (cat?.streams || []).map((s: any) => {
+      const key = normalizeSportsKey(s?.name || "");
+      const extras = ppvIndex.get(key);
+      if (!extras || extras.length === 0) return s;
+      const existing = Array.isArray(s.sources) ? [...s.sources] : [];
+      const seen = new Set(existing.map((x: any) => x?.embed).filter(Boolean));
+      for (const ex of extras) {
+        if (ex.embed && !seen.has(ex.embed)) {
+          seen.add(ex.embed);
+          existing.push(ex);
+        }
+      }
+      return { ...s, sources: existing };
+    }),
+  }));
+
+  return { ...ondemandData, streams: enrichedCategories };
+}
+
 async function handleOndemandStreams(url: URL, env: EdgeEnv): Promise<Response> {
-  // 1. Primary live upstream: ondemand.st
-  try {
-    const upstreamRes = await fetchWithTimeout(
+  const [ondemandResult, ppvResult] = await Promise.allSettled([
+    fetchWithTimeout(
       "https://ondemand.st/papi/api/streams",
       {
         headers: {
@@ -321,32 +382,15 @@ async function handleOndemandStreams(url: URL, env: EdgeEnv): Promise<Response> 
         },
         redirect: "follow",
       },
-      6000
-    );
-
-    if (upstreamRes.ok) {
-      const contentType = upstreamRes.headers.get("content-type") || "";
-      const rawText = await upstreamRes.text();
-      if (contentType.includes("json") || rawText.trim().startsWith("{")) {
-        const data: any = JSON.parse(rawText);
-        if (data && Array.isArray(data.streams) && data.streams.length > 0) {
-          return jsonResponse(
-            { ...data, isFallback: false, source: "ondemand-live" },
-            200,
-            {
-              "Cache-Control": "public, max-age=60, s-maxage=60, stale-while-revalidate=180",
-            }
-          );
-        }
-      }
-    }
-  } catch {
-    // Handled by secondary mirror / fallback
-  }
-
-  // 2. Secondary live upstream: api.ppv.st
-  try {
-    const ppvRes = await fetchWithTimeout(
+      5500
+    ).then(async (res) => {
+      if (!res.ok) return null;
+      const rawText = await res.text();
+      if (!rawText.trim().startsWith("{")) return null;
+      const data: any = JSON.parse(rawText);
+      return data && Array.isArray(data.streams) && data.streams.length > 0 ? data : null;
+    }),
+    fetchWithTimeout(
       "https://api.ppv.st/api/streams",
       {
         headers: {
@@ -356,26 +400,38 @@ async function handleOndemandStreams(url: URL, env: EdgeEnv): Promise<Response> 
         },
         redirect: "follow",
       },
-      5500
-    );
+      5000
+    ).then(async (res) => {
+      if (!res.ok) return null;
+      const rawText = await res.text();
+      if (!rawText.trim().startsWith("{")) return null;
+      const data: any = JSON.parse(rawText);
+      return data && Array.isArray(data.streams) && data.streams.length > 0 ? data : null;
+    }),
+  ]);
 
-    if (ppvRes.ok) {
-      const rawText = await ppvRes.text();
-      if (rawText.trim().startsWith("{")) {
-        const ppvData: any = JSON.parse(rawText);
-        if (ppvData && Array.isArray(ppvData.streams) && ppvData.streams.length > 0) {
-          return jsonResponse(
-            { ...ppvData, isFallback: false, source: "ppv-live" },
-            200,
-            {
-              "Cache-Control": "public, max-age=60, s-maxage=60, stale-while-revalidate=180",
-            }
-          );
-        }
+  const ondemandData = ondemandResult.status === "fulfilled" ? ondemandResult.value : null;
+  const ppvData = ppvResult.status === "fulfilled" ? ppvResult.value : null;
+
+  if (ondemandData) {
+    const merged = mergePpvIntoOndemand(ondemandData, ppvData);
+    return jsonResponse(
+      { ...merged, isFallback: false, source: "ondemand-live" },
+      200,
+      {
+        "Cache-Control": "public, max-age=60, s-maxage=60, stale-while-revalidate=180",
       }
-    }
-  } catch {
-    // Handled by static fallback
+    );
+  }
+
+  if (ppvData) {
+    return jsonResponse(
+      { ...ppvData, isFallback: false, source: "ppv-live" },
+      200,
+      {
+        "Cache-Control": "public, max-age=60, s-maxage=60, stale-while-revalidate=180",
+      }
+    );
   }
 
   // 3. Static fallback tagged with isFallback: true & no-cache so client retries live CORS directly
@@ -391,9 +447,132 @@ async function handleOndemandStreams(url: URL, env: EdgeEnv): Promise<Response> 
   });
 }
 
+function isSafeExternalHttpUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    const h = u.hostname.toLowerCase();
+    if (
+      h === "localhost" ||
+      h === "0.0.0.0" ||
+      h === "[::1]" ||
+      h.endsWith(".local") ||
+      h.endsWith(".internal") ||
+      /^127\./.test(h) ||
+      /^10\./.test(h) ||
+      /^192\.168\./.test(h) ||
+      /^169\.254\./.test(h) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(h)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getEffectiveReferer(targetUrl: URL, explicitRef?: string): string {
+  if (explicitRef && isSafeExternalHttpUrl(explicitRef)) return explicitRef;
+  const h = targetUrl.hostname.toLowerCase();
+  if (h.includes("damitv.st") || h.includes("ondemand.st")) return "https://ondemand.st/";
+  if (h.includes("ehgembxe.cfd") || h.includes("shoewiki.click")) return "https://bintv-sources.pages.dev/";
+  if (h.includes("taifood-blog.asia") || h.includes("ppv.st")) return "https://taifood-blog.asia/";
+  return `${targetUrl.origin}/`;
+}
+
+async function handleStreamProxy(req: Request, url: URL): Promise<Response> {
+  const targetRaw = (url.searchParams.get("url") || "").trim();
+  const explicitRef = (url.searchParams.get("ref") || "").trim();
+  if (!isSafeExternalHttpUrl(targetRaw)) {
+    return new Response("Invalid proxy URL", { status: 400, headers: CORS_HEADERS });
+  }
+
+  try {
+    const targetUrl = new URL(targetRaw);
+    const referer = getEffectiveReferer(targetUrl, explicitRef);
+    const incomingUa = req.headers.get("user-agent") || "";
+    const ua = incomingUa.includes("Mozilla/") ? incomingUa : DEFAULT_UA;
+    const headers: Record<string, string> = {
+      "User-Agent": ua,
+      Referer: referer,
+      Accept: req.headers.get("accept") || "*/*",
+    };
+    if (targetUrl.hostname.includes("damitv.st") || targetUrl.hostname.includes("ondemand.st")) {
+      headers.Origin = "https://ondemand.st";
+    }
+    const dtkHeader = req.headers.get("x-dtk");
+    if (dtkHeader) headers["X-DTK"] = dtkHeader;
+
+    const upstreamRes = await fetchWithTimeout(
+      targetRaw,
+      {
+        headers,
+        redirect: "follow",
+      },
+      7500
+    );
+
+    const contentType = (upstreamRes.headers.get("content-type") || "application/octet-stream").toLowerCase();
+    const isPlaylist =
+      contentType.includes("mpegurl") ||
+      targetUrl.pathname.toLowerCase().endsWith(".m3u8");
+
+    if (isPlaylist && upstreamRes.ok) {
+      const playlistText = await upstreamRes.text();
+      const basePlaylistUrl = upstreamRes.url || targetRaw;
+      const rewritten = playlistText
+        .split(/\r?\n/)
+        .map((line) => {
+          const trimmed = line.trim();
+          if (!trimmed) return line;
+          if (trimmed.startsWith("#")) {
+            return line.replace(/URI="([^"]+)"/gi, (_m, uri) => {
+              try {
+                const abs = new URL(uri, basePlaylistUrl).toString();
+                return `URI="/api/stream-proxy?url=${encodeURIComponent(abs)}&ref=${encodeURIComponent(referer)}"`;
+              } catch {
+                return `URI="${uri}"`;
+              }
+            });
+          }
+          try {
+            const abs = new URL(trimmed, basePlaylistUrl).toString();
+            return `/api/stream-proxy?url=${encodeURIComponent(abs)}&ref=${encodeURIComponent(referer)}`;
+          } catch {
+            return line;
+          }
+        })
+        .join("\n");
+
+      return new Response(rewritten, {
+        status: upstreamRes.status,
+        headers: {
+          "Content-Type": "application/vnd.apple.mpegurl; charset=utf-8",
+          "Cache-Control": "no-cache, no-store, must-revalidate",
+          ...CORS_HEADERS,
+        },
+      });
+    }
+
+    const buf = await upstreamRes.arrayBuffer();
+    const isStaticAsset = /\.(js|css|woff2?|png|jpg|svg)(\?|$)/i.test(targetUrl.pathname);
+    return new Response(buf, {
+      status: upstreamRes.status,
+      headers: {
+        "Content-Type": upstreamRes.headers.get("content-type") || "application/octet-stream",
+        "Cache-Control": isStaticAsset ? "public, max-age=3600" : "no-cache",
+        ...CORS_HEADERS,
+      },
+    });
+  } catch {
+    return new Response("Stream proxy timeout", { status: 504, headers: CORS_HEADERS });
+  }
+}
+
 async function handleCleanStream(req: Request, url: URL): Promise<Response> {
   const embedUrl = url.searchParams.get("url") || "";
-  if (!embedUrl || !embedUrl.startsWith("http")) {
+  if (!embedUrl || !isSafeExternalHttpUrl(embedUrl)) {
     return new Response("Invalid stream embed URL", { status: 400, headers: CORS_HEADERS });
   }
 
@@ -402,18 +581,23 @@ async function handleCleanStream(req: Request, url: URL): Promise<Response> {
 
   try {
     const targetUrl = new URL(embedUrl);
-    const isDamitv = targetUrl.hostname.includes("damitv.st");
+    const hostLower = targetUrl.hostname.toLowerCase();
+    const isDamitvOrOndemand = hostLower.includes("damitv.st") || hostLower.includes("ondemand.st");
+    const incomingUa = req.headers.get("user-agent") || "";
+    const ua = incomingUa.includes("Mozilla/") ? incomingUa : DEFAULT_UA;
+    const referer = getEffectiveReferer(targetUrl);
 
     const upstreamRes = await fetchWithTimeout(
       embedUrl,
       {
         headers: {
-          "User-Agent": req.headers.get("user-agent") || DEFAULT_UA,
-          Referer: isDamitv ? "https://ondemand.st/" : `${targetUrl.origin}/`,
+          "User-Agent": ua,
+          Referer: referer,
           Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         },
+        redirect: "follow",
       },
-      5500
+      6000
     );
 
     if (!upstreamRes.ok) {
@@ -421,9 +605,17 @@ async function handleCleanStream(req: Request, url: URL): Promise<Response> {
     }
 
     let html = await upstreamRes.text();
+    const trimmedLower = html.trim().toLowerCase();
 
-    if (/Worker threw exception|cf-error-details|<title>\s*(403 Forbidden|502 Bad Gateway|500 Internal Server Error)/i.test(html)) {
-      return sendAutoFailoverPage("upstream_cf_error");
+    if (
+      /Worker threw exception|cf-error-details|<title>\s*(403 Forbidden|502 Bad Gateway|500 Internal Server Error)/i.test(
+        html
+      ) ||
+      trimmedLower === "access denied" ||
+      trimmedLower === "stream backend unavailable" ||
+      (html.length < 300 && /(stream backend unavailable|access denied)/i.test(html))
+    ) {
+      return sendAutoFailoverPage("upstream_unavailable");
     }
 
     if (embedUrl.includes("bintv-sources.pages.dev")) {
@@ -434,11 +626,18 @@ async function handleCleanStream(req: Request, url: URL): Promise<Response> {
           if (decodedUrl.startsWith("http")) {
             const probeRes = await fetchWithTimeout(
               decodedUrl,
-              { headers: { "User-Agent": DEFAULT_UA, Referer: "https://bintv-sources.pages.dev/" } },
-              2500
+              {
+                headers: { "User-Agent": ua, Referer: "https://bintv-sources.pages.dev/" },
+                redirect: "follow",
+              },
+              2800
             );
             if (!probeRes.ok) {
               return sendAutoFailoverPage(`bintv_worker_${probeRes.status}`);
+            }
+            const probeText = (await probeRes.text()).slice(0, 600);
+            if (/(stream backend unavailable|access denied|channel offline|stream offline)/i.test(probeText)) {
+              return sendAutoFailoverPage("bintv_backend_unavailable");
             }
           }
         } catch {
@@ -446,11 +645,6 @@ async function handleCleanStream(req: Request, url: URL): Promise<Response> {
         }
         html = html.replace(/var encoded\s*=\s*[^;]+;/g, `var encoded = "${idParam}";`);
       }
-      html = html.replace(
-        /<script[^>]*src=["'](?:https?:)?\/\/[^"']*(?:acscdn|capitalhospitals|optimserve|quge5|adsterra|monetag)[^"']*["'][^>]*?>\s*<\/script>/gi,
-        "<!-- ad-script-neutralized -->"
-      );
-      html = html.replace(/<script[^>]*>[\s\S]*?aclib\.runPop[\s\S]*?<\/script>/gi, "<!-- aclib-neutralized -->");
     }
 
     html = html.replace(/isSandboxed\(\)\s*\{return this\.#pe\}/g, "isSandboxed(){return false}");
@@ -460,28 +654,30 @@ async function handleCleanStream(req: Request, url: URL): Promise<Response> {
       /#be\(\)\s*\{const e=document\.createElement\("div"\);e\.id="sbxwo"/g,
       '#be(){return;const e=document.createElement("div");e.id="sbxwo"'
     );
-    html = html.replace(
-      /var a=location\.protocol\+["'\s]*\+?["']\/\/["']\s*\+?\s*location\.host/g,
-      `var a="${targetUrl.origin}"`
-    );
-    html = html.replace(/var a=location\.protocol\+"(\/\/)"\+location\.host/g, `var a="${targetUrl.origin}"`);
 
-    html = html.replace(/<script[^>]*>\s*aclib\.runPop[\s\S]*?<\/script>/gi, "<!-- aclib-neutralized -->");
-    html = html.replace(
-      /<script[^>]*src=["'](?:https?:)?\/\/[^"']*(?:wpadmngr|magsrv|ariososhands|popads|hilltopads|onclicka|acscdn|capitalhospitals|optimserve|quge5|auctionr|heiressnicholasfitful|highperformanceformat|adsterra|monetag|effectivecpmnetwork|llvpn|doubleclick|googlesyndication)[^"']*["'][^>]*?>\s*<\/script>/gi,
-      "<!-- ad-script-neutralized -->"
-    );
-    html = html.replace(
-      /<script[^>]*>[\s\S]*?(?:ariososhands|wpadmngr|magsrv|atOptions|popads|hilltopads|onclicka)[\s\S]*?<\/script>/gi,
-      "<!-- ad-inline-neutralized -->"
-    );
-    html = html.replace(/<iframe[^>]*?(?:visibility:\s*hidden|display:\s*none)[^>]*?>[\s\S]*?<\/iframe>/gi, "");
+    if (isDamitvOrOndemand || hostLower.includes("shoewiki.click") || hostLower.includes("ehgembxe.cfd")) {
+      // Proxy relative script/css assets via /api/stream-proxy so mobile ISPs never block /js/* or /css/*
+      html = html.replace(
+        /(<(?:script|link)\b[^>]*?\b(?:src|href)=["'])(\/(?!\/|api\/|js\/bundle|js\/xk7m9p2|js\/adgeo|js\/hls\.min\.js|js\/p2pml\.min\.js)[^"']+)(["'])/gi,
+        (_m, p1, relPath, p3) =>
+          `${p1}/api/stream-proxy?url=${encodeURIComponent(targetUrl.origin + relPath)}&ref=${encodeURIComponent(referer)}${p3}`
+      );
+    }
 
-    const antiAdShield = `
-<base href="${targetUrl.origin}/">
+    const proxyHookHosts = JSON.stringify([
+      "ondemand.st",
+      "damitv.st",
+      "ppv.st",
+      "ehgembxe.cfd",
+      "shoewiki.click",
+      "taifood-blog.asia",
+    ]);
+
+    const streamProxyShield = `
+${isDamitvOrOndemand || hostLower.includes("shoewiki.click") || hostLower.includes("ehgembxe.cfd") ? "" : `<base href="${targetUrl.origin}/">`}
 <meta name="referrer" content="no-referrer-when-downgrade">
 <style>
-  #sbxwo, [id*="sbx"], .sandbox-warning, div[style*="z-index: 10000"], div[style*="zIndex: 1e4"], div[style*="z-index: 2147483647"], div[style*="z-index: 999999"] {
+  #sbxwo, #sberr, [id*="sbx"], .sandbox-warning {
     display: none !important;
     opacity: 0 !important;
     pointer-events: none !important;
@@ -492,14 +688,86 @@ async function handleCleanStream(req: Request, url: URL): Promise<Response> {
 </style>
 <script>
   (function() {
-    window.aclib = { runPop: function() {}, runAutoTag: function() {} };
-    window.open = function() {
-      return { close: function() {}, closed: true, focus: function() {}, blur: function() {}, postMessage: function() {}, location: { href: 'about:blank' } };
-    };
-    window.alert = function() { return null; };
-    window.confirm = function() { return true; };
+    var UPSTREAM_ORIGIN = ${JSON.stringify(targetUrl.origin)};
+    var UPSTREAM_REF = ${JSON.stringify(referer)};
+    var PROXY_HOSTS = ${proxyHookHosts};
+
+    function shouldProxyUrl(raw) {
+      if (!raw || typeof raw !== 'string') return false;
+      if (raw.indexOf('/api/') === 0 || raw.indexOf('blob:') === 0 || raw.indexOf('data:') === 0 || raw.indexOf('about:') === 0) return false;
+      try {
+        var u = new URL(raw, UPSTREAM_ORIGIN);
+        if (u.origin === window.location.origin) return false;
+        var h = u.hostname.toLowerCase();
+        for (var i = 0; i < PROXY_HOSTS.length; i++) {
+          if (h === PROXY_HOSTS[i] || h.endsWith('.' + PROXY_HOSTS[i])) return true;
+        }
+      } catch(e) {}
+      return false;
+    }
+
+    function toStreamProxy(raw) {
+      try {
+        var abs = new URL(raw, UPSTREAM_ORIGIN).toString();
+        return '/api/stream-proxy?url=' + encodeURIComponent(abs) + '&ref=' + encodeURIComponent(UPSTREAM_REF);
+      } catch(e) {
+        return raw;
+      }
+    }
+
+    function toCleanFrame(raw) {
+      try {
+        var abs = new URL(raw, UPSTREAM_ORIGIN).toString();
+        return '/api/clean-stream?url=' + encodeURIComponent(abs);
+      } catch(e) {
+        return raw;
+      }
+    }
+
+    if (typeof window.fetch === 'function') {
+      var origFetch = window.fetch.bind(window);
+      window.fetch = function(input, init) {
+        try {
+          var urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+          if (shouldProxyUrl(urlStr)) {
+            var proxied = toStreamProxy(urlStr);
+            if (typeof input === 'string') return origFetch(proxied, init);
+            return origFetch(new Request(proxied, input), init);
+          }
+        } catch(e) {}
+        return origFetch(input, init);
+      };
+    }
+
+    if (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype) {
+      var origOpen = XMLHttpRequest.prototype.open;
+      XMLHttpRequest.prototype.open = function(method, url) {
+        var args = Array.prototype.slice.call(arguments);
+        try {
+          if (typeof url === 'string' && shouldProxyUrl(url)) {
+            args[1] = toStreamProxy(url);
+          }
+        } catch(e) {}
+        return origOpen.apply(this, args);
+      };
+    }
+
     try {
-      Object.defineProperty(window, 'onbeforeunload', { configurable: false, writable: false, value: null });
+      var iframeDesc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src');
+      if (iframeDesc && iframeDesc.set) {
+        Object.defineProperty(HTMLIFrameElement.prototype, 'src', {
+          configurable: true,
+          enumerable: true,
+          get: iframeDesc.get,
+          set: function(val) {
+            var nextVal = val;
+            if (typeof val === 'string' && shouldProxyUrl(val)) {
+              nextVal = toCleanFrame(val);
+            }
+            return iframeDesc.set.call(this, nextVal);
+          }
+        });
+      }
     } catch(e) {}
 
     var reportedSportsErr = false;
@@ -516,7 +784,7 @@ async function handleCleanStream(req: Request, url: URL): Promise<Response> {
         var text = (document.body && document.body.innerText ? document.body.innerText : '').toLowerCase();
         var vid = document.querySelector('video');
         var hasPlayingVideo = Boolean(vid && vid.readyState >= 2 && !vid.error);
-        if (!hasPlayingVideo && /(stream unavailable|not found|channel offline|stream offline|no stream|404 error|media could not be loaded)/.test(text)) {
+        if (!hasPlayingVideo && /(stream unavailable|stream backend unavailable|access denied|not found|channel offline|stream offline|no stream|404 error|media could not be loaded)/.test(text)) {
           notifySportsFail('offline_or_not_found');
         }
       };
@@ -529,11 +797,11 @@ async function handleCleanStream(req: Request, url: URL): Promise<Response> {
 `;
 
     if (html.includes("<head>")) {
-      html = html.replace("<head>", "<head>" + antiAdShield);
+      html = html.replace("<head>", "<head>" + streamProxyShield);
     } else if (html.includes("<html>")) {
-      html = html.replace("<html>", "<html><head>" + antiAdShield + "</head>");
+      html = html.replace("<html>", "<html><head>" + streamProxyShield + "</head>");
     } else {
-      html = "<head>" + antiAdShield + "</head>" + html;
+      html = "<head>" + streamProxyShield + "</head>" + html;
     }
 
     return htmlResponse(html);
@@ -838,6 +1106,9 @@ export async function handleEdgeRequest(req: Request, env: EdgeEnv = {}): Promis
   if (path === "/api/clean-stream" || path === "/api/sports-embed") {
     return handleCleanStream(req, url);
   }
+  if (path === "/api/stream-proxy") {
+    return handleStreamProxy(req, url);
+  }
   if (path === "/api/download-proxy") {
     return handleDownloadProxy(url);
   }
@@ -859,7 +1130,7 @@ export async function handleEdgeRequest(req: Request, env: EdgeEnv = {}): Promis
       const r = await fetchWithTimeout(
         `https://taifood-blog.asia${path}`,
         { headers: { "User-Agent": DEFAULT_UA, Referer: "https://taifood-blog.asia/" } },
-        4000
+        4500
       );
       if (!r.ok) return new Response("/* Not found */", { status: 404 });
       return new Response(await r.text(), {
@@ -871,24 +1142,36 @@ export async function handleEdgeRequest(req: Request, env: EdgeEnv = {}): Promis
     }
   }
 
-  if (path === "/js/xk7m9p2.js" || path === "/js/adgeo.js" || path.startsWith("/player/")) {
-    try {
-      const r = await fetchWithTimeout(
-        `https://damitv.st${path}${url.search}`,
-        { headers: { "User-Agent": DEFAULT_UA, Referer: "https://damitv.st/" } },
-        4000
-      );
-      const buf = await r.arrayBuffer();
-      return new Response(buf, {
-        status: r.status,
-        headers: {
-          "Content-Type": r.headers.get("content-type") || "application/javascript",
-          "Cache-Control": "public, max-age=86400",
-        },
-      });
-    } catch {
-      return new Response("/* Player asset error */", { status: 502 });
+  if (
+    path === "/js/xk7m9p2.js" ||
+    path === "/js/adgeo.js" ||
+    path === "/js/hls.min.js" ||
+    path === "/js/p2pml.min.js" ||
+    path.startsWith("/player/")
+  ) {
+    const incomingUa = req.headers.get("user-agent") || "";
+    const ua = incomingUa.includes("Mozilla/") ? incomingUa : DEFAULT_UA;
+    for (const originHost of ["https://ondemand.st", "https://damitv.st"]) {
+      try {
+        const r = await fetchWithTimeout(
+          `${originHost}${path}${url.search}`,
+          { headers: { "User-Agent": ua, Referer: `${originHost}/` } },
+          4500
+        );
+        if (r.ok) {
+          const buf = await r.arrayBuffer();
+          return new Response(buf, {
+            status: r.status,
+            headers: {
+              "Content-Type": r.headers.get("content-type") || "application/javascript",
+              "Cache-Control": "public, max-age=86400",
+              ...CORS_HEADERS,
+            },
+          });
+        }
+      } catch {}
     }
+    return new Response("/* Player asset unavailable */", { status: 502 });
   }
 
   return jsonResponse({ error: "API route not found", path }, 404);

@@ -14,6 +14,7 @@ export interface MovieRowProps {
   onItemClick?: (item: ContentItem) => void;
   onExploreAll?: () => void;
   aspectRatio?: 'landscape' | 'portrait';
+  priorityFirstCards?: boolean;
 }
 
 const MovieRow: React.FC<MovieRowProps> = ({ 
@@ -23,7 +24,8 @@ const MovieRow: React.FC<MovieRowProps> = ({
   skeletonCount = 7,
   onItemClick, 
   onExploreAll,
-  aspectRatio = 'portrait' 
+  aspectRatio = 'portrait',
+  priorityFirstCards = false 
 }) => {
   const [showLeftArrow, setShowLeftArrow] = useState(false);
   const [showRightArrow, setShowRightArrow] = useState(true);
@@ -130,6 +132,7 @@ const MovieRow: React.FC<MovieRowProps> = ({
                 item={item} 
                 onClick={onItemClick} 
                 aspectRatio={aspectRatio}
+                priority={priorityFirstCards && index < 5}
               />
             </div>
           ))}

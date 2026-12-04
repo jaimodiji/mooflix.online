@@ -5,7 +5,6 @@ import { fetchExtendedDetails, fetchEpisodes } from '../services/tmdbService';
 import { SocialBacklinkShareModal } from './SocialBacklinkShareModal';
 import { getDownloadUrl } from '../utils/playerUtils';
 import { BannerAd, NativeRectangleAd } from './AdBanners';
-import { triggerSmartlink } from '../utils/smartlink';
 
 interface SeriesDetailsModalProps {
   item: ContentItem;
@@ -162,6 +161,8 @@ const SeriesDetailsModal: React.FC<SeriesDetailsModalProps> = ({
                   src={item.backdrop} 
                   className="w-full h-full object-cover brightness-[0.7]" 
                   alt={item.title} 
+                  loading="eager"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                 />
               ) : (
@@ -383,7 +384,7 @@ const SeriesDetailsModal: React.FC<SeriesDetailsModalProps> = ({
                           {/* 16:9 Thumbnail with OTT Play Overlay (Identical to Window View on Mobile) */}
                           <div className="relative w-28 sm:w-36 md:w-44 aspect-video rounded-lg overflow-hidden bg-black/60 shrink-0">
                             {ep.stillPath ? (
-                              <img src={ep.stillPath} alt={ep.name} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
+                              <img src={ep.stillPath} alt={ep.name} loading="lazy" decoding="async" className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
                             ) : (
                               <div className="w-full h-full flex items-center justify-center bg-[#15151b]">
                                 <Film size={18} className="text-neutral-600" />
@@ -442,7 +443,6 @@ const SeriesDetailsModal: React.FC<SeriesDetailsModalProps> = ({
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   const isOpening = activeDownloadEpNumber !== ep.episodeNumber;
-                                  if (isOpening) triggerSmartlink();
                                   setActiveDownloadEpNumber(isOpening ? ep.episodeNumber : null);
                                 }}
                                 className={`px-2.5 sm:px-3 py-1 rounded-full border flex items-center gap-1.5 transition-all duration-200 cursor-pointer active:scale-95 text-[11px] sm:text-xs font-bold shadow-sm ${
@@ -507,7 +507,7 @@ const SeriesDetailsModal: React.FC<SeriesDetailsModalProps> = ({
                       <div key={actor.id} className="flex flex-col items-center text-center w-18 shrink-0">
                         <div className="w-12 h-12 rounded-full overflow-hidden bg-neutral-800 mb-1.5">
                           {actor.profilePath ? (
-                            <img src={actor.profilePath} alt={actor.name} className="w-full h-full object-cover" />
+                            <img src={actor.profilePath} alt={actor.name} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                           ) : (
                             <div className="w-full h-full flex items-center justify-center text-xs text-neutral-500 font-bold">
                               {actor.name.charAt(0)}
@@ -539,6 +539,8 @@ const SeriesDetailsModal: React.FC<SeriesDetailsModalProps> = ({
                           {rec.backdrop || rec.thumbnail ? (
                             <img 
                               src={rec.backdrop || rec.thumbnail} 
+                              loading="lazy"
+                              decoding="async"
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" 
                               alt={rec.title} 
                               referrerPolicy="no-referrer"

@@ -1,5 +1,4 @@
 import { ContentItem, ExtendedDetails, Genre, CastMember, Episode } from '../types';
-import { correctSearchSpelling } from './searchSpellCorrection';
 
 
 const API_KEY = 'f4c3361d4917e9f25f79f339356eb8d9'; 
@@ -40,13 +39,14 @@ export const isSlowNetwork = (): boolean => {
   return false;
 };
 
-// High-Speed Memory & Session Cache (TTL: 10 minutes)
+// High-Speed Memory, Session & In-Flight Request Cache (TTL: 15 minutes)
 interface CacheEntry {
   data: any;
   timestamp: number;
 }
 const memoryCache = new Map<string, CacheEntry>();
-const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const inFlightRequests = new Map<string, Promise<any>>();
+const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
 
 // Collision-Free Cache Key Generator (combines API path and full-URL hash to prevent collisions)
 const getCacheKey = (url: string): string => {
@@ -59,11 +59,26 @@ const getCacheKey = (url: string): string => {
   return `moo_c4_${pathPart}_${hashStr}`;
 };
 
-export const cachedFetch = async (url: string): Promise<any> => {
+const fetchWithTimeout = async (url: string, timeoutMs = 6500): Promise<Response> => {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetch(url, { signal: controller?.signal });
+  } finally {
+    if (timer !== null) window.clearTimeout(timer);
+  }
+};
+
+export const cachedFetch = async (url: string, timeoutMs = 6500): Promise<any> => {
   const now = Date.now();
   const cached = memoryCache.get(url);
   if (cached && (now - cached.timestamp < CACHE_TTL_MS)) {
     return cached.data;
+  }
+
+  const pending = inFlightRequests.get(url);
+  if (pending) {
+    return pending;
   }
 
   const sessionKey = getCacheKey(url);
@@ -78,29 +93,38 @@ export const cachedFetch = async (url: string): Promise<any> => {
     }
   } catch {}
 
-  let response = await fetch(url);
-  if (!response.ok && (response.status === 429 || response.status === 401)) {
-    const backupKeys = ['8265bd1679663a7ea12ac168da84d2e8', '2e11893d5f3089694d21ee6ff8c5120a'];
-    for (const bKey of backupKeys) {
-      const fallbackUrl = url.replace(/api_key=[^&]+/, `api_key=${bKey}`);
-      try {
-        const fallbackRes = await fetch(fallbackUrl);
-        if (fallbackRes.ok) {
-          response = fallbackRes;
-          break;
+  const requestPromise = (async () => {
+    try {
+      let response = await fetchWithTimeout(url, timeoutMs);
+      if (!response.ok && (response.status === 429 || response.status === 401)) {
+        const backupKeys = ['8265bd1679663a7ea12ac168da84d2e8', '2e11893d5f3089694d21ee6ff8c5120a'];
+        for (const bKey of backupKeys) {
+          const fallbackUrl = url.replace(/api_key=[^&]+/, `api_key=${bKey}`);
+          try {
+            const fallbackRes = await fetchWithTimeout(fallbackUrl, timeoutMs);
+            if (fallbackRes.ok) {
+              response = fallbackRes;
+              break;
+            }
+          } catch {}
         }
+      }
+
+      const data = await handleResponse(response);
+      memoryCache.set(url, { data, timestamp: Date.now() });
+
+      try {
+        sessionStorage.setItem(sessionKey, JSON.stringify({ data, timestamp: Date.now() }));
       } catch {}
+
+      return data;
+    } finally {
+      inFlightRequests.delete(url);
     }
-  }
+  })();
 
-  const data = await handleResponse(response);
-  memoryCache.set(url, { data, timestamp: now });
-
-  try {
-    sessionStorage.setItem(sessionKey, JSON.stringify({ data, timestamp: now }));
-  } catch {}
-
-  return data;
+  inFlightRequests.set(url, requestPromise);
+  return requestPromise;
 };
 
 // Comprehensive adult / 18+ content regex filter
@@ -343,10 +367,12 @@ const mapToContentItem = (item: any): ContentItem => {
   }
 
   const slow = isSlowNetwork();
-  const posterSize = slow ? 'w342' : 'w500';
-  const backdropSize = slow ? 'w780' : 'w1280';
+  const isMobileViewport = typeof window !== 'undefined' && window.innerWidth < 768;
+  // Use w342 for poster cards (~50% smaller than w500 while crisp up to 342px) and w780 on mobile backdrops
+  const posterSize = 'w342';
+  const backdropSize = (slow || isMobileViewport) ? 'w780' : 'w1280';
 
-  const posterUrl = item.poster_path ? `${IMAGE_BASE}/${posterSize}${item.poster_path}` : (item.poster || item.thumbnail || 'https://via.placeholder.com/500x750?text=No+Poster');
+  const posterUrl = item.poster_path ? `${IMAGE_BASE}/${posterSize}${item.poster_path}` : (item.poster || item.thumbnail || 'https://via.placeholder.com/342x513?text=No+Poster');
 
   return {
     id: item.id?.toString() || Math.random().toString(36).substr(2, 9),
@@ -456,8 +482,19 @@ export const fetchTop10Series = async (page = 1): Promise<ContentItem[]> => {
   try {
     const today = getTodayDate();
     
-    // For page 1, fetch top prestige Indian web series (Mirzapur, Panchayat, Sacred Games, The Family Man, Farzi, etc.)
+    // For page 1, fetch top prestige Indian web series (cached 30 min in localStorage to avoid 10 calls per visit)
     if (page === 1) {
+      const lsKey = 'moflix_top10_series_ls_v1';
+      try {
+        const raw = localStorage.getItem(lsKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && Array.isArray(parsed.items) && parsed.items.length >= 8 && (Date.now() - parsed.ts < 30 * 60 * 1000)) {
+            return parsed.items;
+          }
+        }
+      } catch {}
+
       const topIdsToFetch = TOP_INDIAN_WEB_SERIES_IDS.slice(0, 10);
       try {
         const curatedPromises = topIdsToFetch.map(id =>
@@ -474,7 +511,11 @@ export const fetchTop10Series = async (page = 1): Promise<ContentItem[]> => {
           }));
         
         if (validCurated.length >= 8) {
-          return validCurated.slice(0, 10);
+          const topList = validCurated.slice(0, 10);
+          try {
+            localStorage.setItem(lsKey, JSON.stringify({ items: topList, ts: Date.now() }));
+          } catch {}
+          return topList;
         }
       } catch (err) {
         console.warn('Curated top 10 series fetch warning:', err);
@@ -527,14 +568,9 @@ export const fetchRecentReleases = async (): Promise<ContentItem[]> => {
   const tvUrl = `${BASE_URL}/discover/tv?api_key=${API_KEY}&language=${LANGUAGE}&sort_by=popularity.desc&air_date.gte=${twoWeeksAgo}&air_date.lte=${today}&page=1&include_adult=false`;
 
   try {
-    const [mRes, tRes] = await Promise.all([
-      fetch(moviesUrl),
-      fetch(tvUrl)
-    ]);
-
     const [mData, tData] = await Promise.all([
-      handleResponse(mRes),
-      handleResponse(tRes)
+      cachedFetch(moviesUrl),
+      cachedFetch(tvUrl)
     ]);
 
     const recentMovies: ContentItem[] = (mData.results || [])
@@ -591,8 +627,7 @@ export const fetchMovies = async (page = 1, genreId?: number | string): Promise<
     }
 
     const url = `${BASE_URL}/discover/movie?api_key=${API_KEY}&language=${LANGUAGE}&sort_by=popularity.desc&page=${page}&primary_release_date.lte=${today}${queryParam}&include_adult=false`;
-    const response = await fetch(url);
-    const data = await handleResponse(response);
+    const data = await cachedFetch(url);
     return (data.results || [])
       .filter(isItemReleased)
       .map((i: any) => mapToContentItem({ ...i, media_type: 'movie' }));
@@ -621,8 +656,7 @@ export const fetchTVShows = async (page = 1, genreId?: number | string): Promise
     }
 
     const url = `${BASE_URL}/discover/tv?api_key=${API_KEY}&language=${LANGUAGE}&sort_by=popularity.desc&page=${page}&first_air_date.lte=${today}${queryParam}&include_adult=false`;
-    const response = await fetch(url);
-    const data = await handleResponse(response);
+    const data = await cachedFetch(url);
     return (data.results || [])
       .filter(isItemReleased)
       .map((i: any) => mapToContentItem({ ...i, media_type: 'tv' }));
@@ -636,15 +670,9 @@ export const fetchAnime = async (page = 1, genreId?: number | string): Promise<C
   try {
     const today = getTodayDate();
     const genreFilter = genreId && genreId !== 'all' ? `,${genreId}` : '';
-    // Query Japanese animation strictly so Anime page only contains true Anime, not Western cartoons
-    const [tvRes, movieRes] = await Promise.all([
-      fetch(`${BASE_URL}/discover/tv?api_key=${API_KEY}&with_genres=16${genreFilter}&with_original_language=ja&language=${LANGUAGE}&sort_by=popularity.desc&page=${page}&first_air_date.lte=${today}&include_adult=false`),
-      fetch(`${BASE_URL}/discover/movie?api_key=${API_KEY}&with_genres=16${genreFilter}&with_original_language=ja&language=${LANGUAGE}&sort_by=popularity.desc&page=${page}&primary_release_date.lte=${today}&include_adult=false`)
-    ]);
-
     const [tvData, movieData] = await Promise.all([
-      handleResponse(tvRes).catch(() => ({ results: [] })),
-      handleResponse(movieRes).catch(() => ({ results: [] }))
+      cachedFetch(`${BASE_URL}/discover/tv?api_key=${API_KEY}&with_genres=16${genreFilter}&with_original_language=ja&language=${LANGUAGE}&sort_by=popularity.desc&page=${page}&first_air_date.lte=${today}&include_adult=false`).catch(() => ({ results: [] })),
+      cachedFetch(`${BASE_URL}/discover/movie?api_key=${API_KEY}&with_genres=16${genreFilter}&with_original_language=ja&language=${LANGUAGE}&sort_by=popularity.desc&page=${page}&primary_release_date.lte=${today}&include_adult=false`).catch(() => ({ results: [] }))
     ]);
 
     const isTrueAnime = (item: any): boolean => {
@@ -673,14 +701,9 @@ export const fetchAnime = async (page = 1, genreId?: number | string): Promise<C
 export const fetchSports = async (page = 1, genreId?: number | string): Promise<ContentItem[]> => {
   try {
     const today = getTodayDate();
-    const [movieRes, tvRes] = await Promise.all([
-      fetch(`${BASE_URL}/discover/movie?api_key=${API_KEY}&with_keywords=6075${genreId && genreId !== 'all' ? `&with_genres=${genreId}` : ''}&language=${LANGUAGE}&sort_by=popularity.desc&page=${page}&primary_release_date.lte=${today}&include_adult=false`),
-      fetch(`${BASE_URL}/discover/tv?api_key=${API_KEY}&with_keywords=6075${genreId && genreId !== 'all' ? `&with_genres=${genreId}` : ''}&language=${LANGUAGE}&sort_by=popularity.desc&page=${page}&first_air_date.lte=${today}&include_adult=false`)
-    ]);
-
     const [movieData, tvData] = await Promise.all([
-      handleResponse(movieRes).catch(() => ({ results: [] })),
-      handleResponse(tvRes).catch(() => ({ results: [] }))
+      cachedFetch(`${BASE_URL}/discover/movie?api_key=${API_KEY}&with_keywords=6075${genreId && genreId !== 'all' ? `&with_genres=${genreId}` : ''}&language=${LANGUAGE}&sort_by=popularity.desc&page=${page}&primary_release_date.lte=${today}&include_adult=false`).catch(() => ({ results: [] })),
+      cachedFetch(`${BASE_URL}/discover/tv?api_key=${API_KEY}&with_keywords=6075${genreId && genreId !== 'all' ? `&with_genres=${genreId}` : ''}&language=${LANGUAGE}&sort_by=popularity.desc&page=${page}&first_air_date.lte=${today}&include_adult=false`).catch(() => ({ results: [] }))
     ]);
 
     const combined = [
@@ -724,27 +747,22 @@ export const fetchContentByGenre = async (
   mediaType: 'all' | 'movie' | 'tv' = 'all'
 ): Promise<ContentItem[]> => {
   try {
-    const cleanId = typeof genreId === 'string' && genreId.includes(',') ? genreId.split(',')[0] : genreId;
     const today = getTodayDate();
     
     if (mediaType === 'movie') {
-      const res = await fetch(`${BASE_URL}/discover/movie?api_key=${API_KEY}&with_genres=${genreId}&language=${LANGUAGE}&sort_by=popularity.desc&page=${page}&primary_release_date.lte=${today}&include_adult=false`);
-      const data = await handleResponse(res);
+      const data = await cachedFetch(`${BASE_URL}/discover/movie?api_key=${API_KEY}&with_genres=${genreId}&language=${LANGUAGE}&sort_by=popularity.desc&page=${page}&primary_release_date.lte=${today}&include_adult=false`);
       return (data.results || []).filter(isItemReleased).map((i: any) => mapToContentItem({ ...i, media_type: 'movie' }));
     }
     
     if (mediaType === 'tv') {
-      const res = await fetch(`${BASE_URL}/discover/tv?api_key=${API_KEY}&with_genres=${genreId}&language=${LANGUAGE}&sort_by=popularity.desc&page=${page}&first_air_date.lte=${today}&include_adult=false`);
-      const data = await handleResponse(res);
+      const data = await cachedFetch(`${BASE_URL}/discover/tv?api_key=${API_KEY}&with_genres=${genreId}&language=${LANGUAGE}&sort_by=popularity.desc&page=${page}&first_air_date.lte=${today}&include_adult=false`);
       return (data.results || []).filter(isItemReleased).map((i: any) => mapToContentItem({ ...i, media_type: 'tv' }));
     }
 
-    const [mRes, tRes] = await Promise.all([
-      fetch(`${BASE_URL}/discover/movie?api_key=${API_KEY}&with_genres=${genreId}&language=${LANGUAGE}&sort_by=popularity.desc&page=${page}&primary_release_date.lte=${today}&include_adult=false`),
-      fetch(`${BASE_URL}/discover/tv?api_key=${API_KEY}&with_genres=${genreId}&language=${LANGUAGE}&sort_by=popularity.desc&page=${page}&first_air_date.lte=${today}&include_adult=false`)
+    const [mData, tData] = await Promise.all([
+      cachedFetch(`${BASE_URL}/discover/movie?api_key=${API_KEY}&with_genres=${genreId}&language=${LANGUAGE}&sort_by=popularity.desc&page=${page}&primary_release_date.lte=${today}&include_adult=false`).catch(() => ({ results: [] })),
+      cachedFetch(`${BASE_URL}/discover/tv?api_key=${API_KEY}&with_genres=${genreId}&language=${LANGUAGE}&sort_by=popularity.desc&page=${page}&first_air_date.lte=${today}&include_adult=false`).catch(() => ({ results: [] }))
     ]);
-    
-    const [mData, tData] = await Promise.all([handleResponse(mRes), handleResponse(tRes)]);
     
     const combined = [
       ...(mData.results || []).map((i: any) => ({...i, media_type: 'movie'})),
@@ -892,6 +910,7 @@ export const searchContentDetailed = async (
 
   try {
     const lower = trimmed.toLowerCase();
+    const { correctSearchSpelling } = await import('./searchSpellCorrection');
     const spellCheck = correctSearchSpelling(trimmed);
     const correctedQuery = spellCheck.hasCorrection ? spellCheck.correctedQuery : (TYPO_CORRECTIONS[lower] || null);
     const effectiveQuery = correctedQuery || trimmed;
@@ -1344,9 +1363,7 @@ export const fetchImdbId = async (id: string, type: 'movie' | 'series' | 'anime'
   }
   try {
     const mediaType = (type === 'series' || type === 'tv' || type === 'anime') ? 'tv' : 'movie';
-    const response = await fetch(`${BASE_URL}/${mediaType}/${id}/external_ids?api_key=${API_KEY}`);
-    if (!response.ok) return null;
-    const data = await response.json().catch(() => ({}));
+    const data = await cachedFetch(`${BASE_URL}/${mediaType}/${id}/external_ids?api_key=${API_KEY}`);
     return data.imdb_id || null;
   } catch {
     return null;
@@ -1356,9 +1373,7 @@ export const fetchImdbId = async (id: string, type: 'movie' | 'series' | 'anime'
 export const fetchTitleLogo = async (id: string, type: 'movie' | 'series' | 'anime' | 'tv' | string): Promise<string | null> => {
   try {
     const mediaType = (type === 'series' || type === 'tv' || type === 'anime') ? 'tv' : 'movie';
-    const response = await fetch(`${BASE_URL}/${mediaType}/${id}/images?api_key=${API_KEY}`);
-    if (!response.ok) return null;
-    const data = await response.json().catch(() => ({}));
+    const data = await cachedFetch(`${BASE_URL}/${mediaType}/${id}/images?api_key=${API_KEY}`);
     const logo = data.logos?.find((l: any) => l.iso_639_1 === 'en' && l.file_path) || data.logos?.find((l: any) => l.file_path);
     return logo ? `${IMAGE_BASE}/w500${logo.file_path}` : null;
   } catch {
@@ -1373,8 +1388,7 @@ export const fetchTrailerKey = async (id: string | number, type: string = 'movie
     const cached = sessionStorage.getItem(cacheKey);
     if (cached) return cached === 'null' ? null : cached;
 
-    const response = await fetch(`${BASE_URL}/${mediaType}/${id}/videos?api_key=${API_KEY}&language=${LANGUAGE}`);
-    const data = await handleResponse(response);
+    const data = await cachedFetch(`${BASE_URL}/${mediaType}/${id}/videos?api_key=${API_KEY}&language=${LANGUAGE}`);
     const trailer = data.results?.find((v: any) => v.site === 'YouTube' && (v.type === 'Trailer' || v.type === 'Teaser'))
       || data.results?.find((v: any) => v.site === 'YouTube');
     const key = trailer?.key || null;
@@ -1391,8 +1405,15 @@ export const fetchExtendedDetails = async (id: string, type: 'movie' | 'series' 
   try {
     const mediaType = (type === 'series' || type === 'tv' || type === 'anime') ? 'tv' : 'movie';
     const appendToResponse = 'videos,credits,recommendations,similar,external_ids,images';
-    const response = await fetch(`${BASE_URL}/${mediaType}/${id}?api_key=${API_KEY}&language=${LANGUAGE}&append_to_response=${appendToResponse}&include_image_language=en,null`);
-    const data = await handleResponse(response);
+    const isTvShow = mediaType === 'tv';
+
+    const [data, groupsData] = await Promise.all([
+      cachedFetch(`${BASE_URL}/${mediaType}/${id}?api_key=${API_KEY}&language=${LANGUAGE}&append_to_response=${appendToResponse}&include_image_language=en,null`),
+      isTvShow
+        ? cachedFetch(`${BASE_URL}/tv/${id}/episode_groups?api_key=${API_KEY}`).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
     const today = getTodayDate();
 
     const trailer = data.videos?.results?.find((v: any) => (v.type === 'Trailer' || v.type === 'Teaser') && v.site === 'YouTube');
@@ -1404,7 +1425,7 @@ export const fetchExtendedDetails = async (id: string, type: 'movie' | 'series' 
       id: c.id,
       name: c.name,
       character: c.character,
-      profilePath: c.profile_path ? `${IMAGE_BASE}/w200${c.profile_path}` : '',
+      profilePath: c.profile_path ? `${IMAGE_BASE}/w185${c.profile_path}` : '',
     }));
 
     const directors = data.credits?.crew
@@ -1429,65 +1450,53 @@ export const fetchExtendedDetails = async (id: string, type: 'movie' | 'series' 
       .slice(0, 10)
       .map((b: any) => `${IMAGE_BASE}/w780${b.file_path}`);
 
+    let seasonsList = (data.seasons || [])
+      .filter((s: any) => {
+        if (!s || s.season_number <= 0) return false;
+        if (s.episode_count === 0) return false;
+        if (s.air_date && s.air_date > today) return false;
+        return true;
+      })
+      .map((s: any) => ({
+        id: s.id,
+        name: s.name,
+        episodeCount: s.episode_count,
+        seasonNumber: s.season_number,
+      }));
+
+    if (isTvShow && groupsData) {
+      try {
+        const results = groupsData.results || [];
+        const ottGroup = results.find((g: any) =>
+          (g.network?.name === 'Netflix' || g.name?.includes('Part') || g.group_count > seasonsList.length) &&
+          g.group_count > seasonsList.length
+        ) || (results.length > 0 && results[0].group_count > seasonsList.length ? results[0] : null);
+
+        if (ottGroup) {
+          const detailData = await cachedFetch(`${BASE_URL}/tv/episode_group/${ottGroup.id}?api_key=${API_KEY}`);
+          if (detailData.groups && detailData.groups.length > 0) {
+            const sortedGroups = [...detailData.groups].sort((a: any, b: any) => (a.order || 0) - (b.order || 0));
+            episodeGroupCache.set(String(id), { groups: sortedGroups });
+            seasonsList = sortedGroups.map((g: any, idx: number) => ({
+              id: g.id ? String(g.id) : idx + 1,
+              name: g.name || `Part ${idx + 1}`,
+              episodeCount: g.episodes?.length || 0,
+              seasonNumber: idx + 1,
+            }));
+          }
+        }
+      } catch (e) {
+        console.warn('Episode groups check failed:', e);
+      }
+    }
+
     return {
       genres: (data.genres || []).map((g: any) => g.name),
       cast,
       trailerKey: trailer?.key || null,
       recommendations,
       runtime: data.runtime || data.episode_run_time?.[0],
-      seasons: await (async () => {
-        const today = getTodayDate();
-        let seasonsList = (data.seasons || [])
-          .filter((s: any) => {
-            if (!s || s.season_number <= 0) return false;
-            if (s.episode_count === 0) return false;
-            // Exclude future unreleased seasons
-            if (s.air_date && s.air_date > today) return false;
-            return true;
-          })
-          .map((s: any) => ({
-            id: s.id,
-            name: s.name,
-            episodeCount: s.episode_count,
-            seasonNumber: s.season_number,
-          }));
-
-        // Check for OTT Episode Groups (e.g. Lupin 4 parts, Money Heist 5 parts)
-        if (type === 'series' || type === 'tv') {
-          try {
-            const groupsRes = await fetch(`${BASE_URL}/tv/${id}/episode_groups?api_key=${API_KEY}`);
-            if (groupsRes.ok) {
-              const groupsData = await groupsRes.json();
-              const results = groupsData.results || [];
-              // Find an OTT part/season release group if available
-              const ottGroup = results.find((g: any) => 
-                (g.network?.name === 'Netflix' || g.name?.includes('Part') || g.group_count > seasonsList.length) &&
-                g.group_count > seasonsList.length
-              ) || (results.length > 0 && results[0].group_count > seasonsList.length ? results[0] : null);
-
-              if (ottGroup) {
-                const detailRes = await fetch(`${BASE_URL}/tv/episode_group/${ottGroup.id}?api_key=${API_KEY}`);
-                if (detailRes.ok) {
-                  const detailData = await detailRes.json();
-                  if (detailData.groups && detailData.groups.length > 0) {
-                    const sortedGroups = [...detailData.groups].sort((a: any, b: any) => (a.order || 0) - (b.order || 0));
-                    episodeGroupCache.set(String(id), { groups: sortedGroups });
-                    seasonsList = sortedGroups.map((g: any, idx: number) => ({
-                      id: g.id ? String(g.id) : idx + 1,
-                      name: g.name || `Part ${idx + 1}`,
-                      episodeCount: g.episodes?.length || 0,
-                      seasonNumber: idx + 1,
-                    }));
-                  }
-                }
-              }
-            }
-          } catch (e) {
-            console.warn('Episode groups check failed:', e);
-          }
-        }
-        return seasonsList;
-      })(),
+      seasons: seasonsList,
       directors,
       creators,
       status: data.status,
@@ -1516,51 +1525,17 @@ export const fetchEpisodes = async (seriesId: string, seasonNumber: number): Pro
     const cleanId = String(seriesId);
     const today = getTodayDate();
 
-    // 1. Check if this series has an active episode group cached
-    let cachedGroupData = episodeGroupCache.get(cleanId);
-
-    // If not cached yet, query episode groups dynamically
-    if (!cachedGroupData) {
-      try {
-        const groupsRes = await fetch(`${BASE_URL}/tv/${cleanId}/episode_groups?api_key=${API_KEY}`);
-        if (groupsRes.ok) {
-          const groupsData = await groupsRes.json();
-          const results = groupsData.results || [];
-          const ottGroup = results.find((g: any) => 
-            (g.network?.name === 'Netflix' || g.name?.includes('Part') || g.group_count > 3) &&
-            g.group_count > 3
-          ) || (results.length > 0 && results[0].group_count > 3 ? results[0] : null);
-
-          if (ottGroup) {
-            const detailRes = await fetch(`${BASE_URL}/tv/episode_group/${ottGroup.id}?api_key=${API_KEY}`);
-            if (detailRes.ok) {
-              const detailData = await detailRes.json();
-              if (detailData.groups && detailData.groups.length > 0) {
-                const sortedGroups = [...detailData.groups].sort((a: any, b: any) => (a.order || 0) - (b.order || 0));
-                cachedGroupData = { groups: sortedGroups };
-                episodeGroupCache.set(cleanId, cachedGroupData);
-              }
-            }
-          }
-        }
-      } catch {}
-    }
-
-    // If episode group is active, return episodes from the requested group (only already aired)
+    const cachedGroupData = episodeGroupCache.get(cleanId);
     if (cachedGroupData && cachedGroupData.groups && cachedGroupData.groups.length >= seasonNumber) {
       const targetGroup = cachedGroupData.groups[seasonNumber - 1];
       if (targetGroup && targetGroup.episodes && targetGroup.episodes.length > 0) {
         return targetGroup.episodes
-          .filter((ep: any) => {
-            if (!ep) return false;
-            if (ep.air_date && ep.air_date > today) return false;
-            return true;
-          })
+          .filter((ep: any) => !ep ? false : !(ep.air_date && ep.air_date > today))
           .map((ep: any, epIdx: number): Episode => ({
             id: ep.id,
             name: ep.name || `Episode ${epIdx + 1}`,
             overview: ep.overview || '',
-            stillPath: ep.still_path ? `${IMAGE_BASE}/w500${ep.still_path}` : '',
+            stillPath: ep.still_path ? `${IMAGE_BASE}/w300${ep.still_path}` : '',
             episodeNumber: epIdx + 1,
             runtime: ep.runtime || 0,
             seasonNumber: ep.season_number || seasonNumber,
@@ -1568,14 +1543,52 @@ export const fetchEpisodes = async (seriesId: string, seasonNumber: number): Pro
       }
     }
 
-    // 2. Standard TMDB season endpoint
-    const response = await fetch(`${BASE_URL}/tv/${seriesId}/season/${seasonNumber}?api_key=${API_KEY}&language=${LANGUAGE}`);
-    const data = await handleResponse(response);
+    // Fetch standard season & episode groups in parallel instead of sequentially blocking
+    const [seasonResult, groupsData] = await Promise.all([
+      cachedFetch(`${BASE_URL}/tv/${seriesId}/season/${seasonNumber}?api_key=${API_KEY}&language=${LANGUAGE}`).catch(() => null),
+      !cachedGroupData
+        ? cachedFetch(`${BASE_URL}/tv/${cleanId}/episode_groups?api_key=${API_KEY}`).catch(() => null)
+        : Promise.resolve(null),
+    ]);
 
-    return (data.episodes || [])
+    if (groupsData) {
+      const results = groupsData.results || [];
+      const ottGroup = results.find((g: any) =>
+        (g.network?.name === 'Netflix' || g.name?.includes('Part') || g.group_count > 3) &&
+        g.group_count > 3
+      ) || (results.length > 0 && results[0].group_count > 3 ? results[0] : null);
+
+      if (ottGroup) {
+        try {
+          const detailData = await cachedFetch(`${BASE_URL}/tv/episode_group/${ottGroup.id}?api_key=${API_KEY}`);
+          if (detailData.groups && detailData.groups.length > 0) {
+            const sortedGroups = [...detailData.groups].sort((a: any, b: any) => (a.order || 0) - (b.order || 0));
+            const groupObj = { groups: sortedGroups };
+            episodeGroupCache.set(cleanId, groupObj);
+            if (sortedGroups.length >= seasonNumber) {
+              const targetGroup = sortedGroups[seasonNumber - 1];
+              if (targetGroup && targetGroup.episodes && targetGroup.episodes.length > 0) {
+                return targetGroup.episodes
+                  .filter((ep: any) => !ep ? false : !(ep.air_date && ep.air_date > today))
+                  .map((ep: any, epIdx: number): Episode => ({
+                    id: ep.id,
+                    name: ep.name || `Episode ${epIdx + 1}`,
+                    overview: ep.overview || '',
+                    stillPath: ep.still_path ? `${IMAGE_BASE}/w300${ep.still_path}` : '',
+                    episodeNumber: epIdx + 1,
+                    runtime: ep.runtime || 0,
+                    seasonNumber: ep.season_number || seasonNumber,
+                  }));
+              }
+            }
+          }
+        } catch {}
+      }
+    }
+
+    return ((seasonResult && seasonResult.episodes) || [])
       .filter((ep: any) => {
         if (!ep || !ep.episode_number) return false;
-        // Strictly only show episodes that have already aired! Upcoming episodes belong only in upcoming!
         if (ep.air_date && ep.air_date > today) return false;
         return true;
       })
@@ -1583,7 +1596,7 @@ export const fetchEpisodes = async (seriesId: string, seasonNumber: number): Pro
         id: ep.id,
         name: ep.name,
         overview: ep.overview,
-        stillPath: ep.still_path ? `${IMAGE_BASE}/w500${ep.still_path}` : '',
+        stillPath: ep.still_path ? `${IMAGE_BASE}/w300${ep.still_path}` : '',
         episodeNumber: ep.episode_number,
         runtime: ep.runtime || 0,
         seasonNumber: ep.season_number || seasonNumber,
@@ -1598,8 +1611,8 @@ export const fetchContentRecommendations = async (id: string | number, type: str
   try {
     const mediaType = (type === 'series' || type === 'tv' || type === 'anime') ? 'tv' : 'movie';
     const [recsRes, similarRes] = await Promise.all([
-      fetch(`${BASE_URL}/${mediaType}/${id}/recommendations?api_key=${API_KEY}&language=${LANGUAGE}`).then(r => r.ok ? r.json() : { results: [] }).catch(() => ({ results: [] })),
-      fetch(`${BASE_URL}/${mediaType}/${id}/similar?api_key=${API_KEY}&language=${LANGUAGE}`).then(r => r.ok ? r.json() : { results: [] }).catch(() => ({ results: [] }))
+      cachedFetch(`${BASE_URL}/${mediaType}/${id}/recommendations?api_key=${API_KEY}&language=${LANGUAGE}`).catch(() => ({ results: [] })),
+      cachedFetch(`${BASE_URL}/${mediaType}/${id}/similar?api_key=${API_KEY}&language=${LANGUAGE}`).catch(() => ({ results: [] }))
     ]);
 
     const combined = [...(recsRes.results || []), ...(similarRes.results || [])];
@@ -1617,8 +1630,7 @@ export const fetchContentRecommendations = async (id: string | number, type: str
 
 export const fetchUpcomingMovies = async (page = 1): Promise<ContentItem[]> => {
   try {
-    const response = await fetch(`${BASE_URL}/movie/upcoming?api_key=${API_KEY}&language=${LANGUAGE}&page=${page}`);
-    const data = await handleResponse(response);
+    const data = await cachedFetch(`${BASE_URL}/movie/upcoming?api_key=${API_KEY}&language=${LANGUAGE}&page=${page}`);
     return (data.results || [])
       .filter((i: any) => !isItemAdult(i) && (i.poster_path || i.backdrop_path))
       .map((i: any) => {
@@ -1640,8 +1652,7 @@ export const fetchUpcomingMovies = async (page = 1): Promise<ContentItem[]> => {
 
 export const fetchNowPlayingMovies = async (page = 1): Promise<ContentItem[]> => {
   try {
-    const response = await fetch(`${BASE_URL}/movie/now_playing?api_key=${API_KEY}&language=${LANGUAGE}&page=${page}`);
-    const data = await handleResponse(response);
+    const data = await cachedFetch(`${BASE_URL}/movie/now_playing?api_key=${API_KEY}&language=${LANGUAGE}&page=${page}`);
     return (data.results || [])
       .filter(isItemReleased)
       .map((i: any) => mapToContentItem({ ...i, media_type: 'movie' }));
@@ -1653,8 +1664,7 @@ export const fetchNowPlayingMovies = async (page = 1): Promise<ContentItem[]> =>
 
 export const fetchOnTheAirSeries = async (page = 1): Promise<ContentItem[]> => {
   try {
-    const response = await fetch(`${BASE_URL}/tv/on_the_air?api_key=${API_KEY}&language=${LANGUAGE}&page=${page}`);
-    const data = await handleResponse(response);
+    const data = await cachedFetch(`${BASE_URL}/tv/on_the_air?api_key=${API_KEY}&language=${LANGUAGE}&page=${page}`);
     return (data.results || [])
       .filter((i: any) => !isItemAdult(i) && (i.poster_path || i.backdrop_path))
       .map((i: any) => mapToContentItem({ ...i, media_type: 'tv' }));
@@ -1674,21 +1684,15 @@ export const fetchContentItemById = async (id: string, type: 'movie' | 'series' 
     let resolvedMediaType: 'tv' | 'movie' = primaryType;
 
     try {
-      const response = await fetch(`${BASE_URL}/${primaryType}/${id}?api_key=${API_KEY}&language=${LANGUAGE}`);
-      if (response.ok) {
-        data = await handleResponse(response);
-      }
+      data = await cachedFetch(`${BASE_URL}/${primaryType}/${id}?api_key=${API_KEY}&language=${LANGUAGE}`);
     } catch {
       // primary fetch failed, try fallback
     }
 
     if (!data || !data.id) {
       try {
-        const fallbackRes = await fetch(`${BASE_URL}/${fallbackType}/${id}?api_key=${API_KEY}&language=${LANGUAGE}`);
-        if (fallbackRes.ok) {
-          data = await handleResponse(fallbackRes);
-          resolvedMediaType = fallbackType;
-        }
+        data = await cachedFetch(`${BASE_URL}/${fallbackType}/${id}?api_key=${API_KEY}&language=${LANGUAGE}`);
+        resolvedMediaType = fallbackType;
       } catch {
         // fallback failed
       }
@@ -1706,9 +1710,7 @@ export const resolveTmdbId = async (externalId: string): Promise<number | null> 
   if (!externalId) return null;
   if (!isNaN(Number(externalId))) return Number(externalId);
   try {
-    const res = await fetch(`${BASE_URL}/find/${externalId}?api_key=${API_KEY}&external_source=imdb_id`);
-    if (!res.ok) return null;
-    const data = await res.json();
+    const data = await cachedFetch(`${BASE_URL}/find/${externalId}?api_key=${API_KEY}&external_source=imdb_id`);
     const match = data.movie_results?.[0] || data.tv_results?.[0];
     return match ? match.id : null;
   } catch {

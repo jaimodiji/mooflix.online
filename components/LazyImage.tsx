@@ -48,33 +48,26 @@ export const LazyImage: React.FC<LazyImageProps> = memo(({
   referrerPolicy = 'no-referrer',
 }) => {
   const [isLoaded, setIsLoaded] = useState<boolean>(false);
-  const [isLqipLoaded, setIsLqipLoaded] = useState<boolean>(false);
   const [hasError, setHasError] = useState<boolean>(false);
   const imgRef = useRef<HTMLImageElement>(null);
 
-  const lqipSrc = getLqipUrl(src);
-
-  // Check if image is already cached by browser
   useEffect(() => {
     setIsLoaded(false);
-    setIsLqipLoaded(false);
     setHasError(false);
 
-    if (imgRef.current && imgRef.current.complete) {
-      if (imgRef.current.naturalWidth > 0) {
-        setIsLoaded(true);
-      }
+    if (imgRef.current && imgRef.current.complete && imgRef.current.naturalWidth > 0) {
+      setIsLoaded(true);
     }
   }, [src]);
 
-  const aspectClass = 
+  const aspectClass =
     aspectRatio === 'portrait' ? 'aspect-[2/3]' :
     aspectRatio === 'landscape' || aspectRatio === 'video' ? 'aspect-video' :
     aspectRatio === 'square' ? 'aspect-square' : '';
 
   if (!src || hasError) {
     return (
-      <div 
+      <div
         className={`w-full h-full ${aspectClass} bg-[#18181b] flex flex-col items-center justify-center p-3 text-center border border-white/5 ${containerClassName}`}
         role="img"
         aria-label={alt}
@@ -88,33 +81,15 @@ export const LazyImage: React.FC<LazyImageProps> = memo(({
   }
 
   return (
-    <div 
+    <div
       className={`relative w-full h-full ${aspectClass} overflow-hidden bg-[#121215] ${containerClassName}`}
     >
-      {/* 1. Shimmer Base Skeleton: Prevents CLS before any network response */}
       {!isLoaded && (
         <div className="absolute inset-0 bg-[#16161a] overflow-hidden pointer-events-none">
-          <div className="absolute inset-0 -translate-x-full animate-[shimmer_1.8s_infinite] bg-gradient-to-r from-transparent via-white/[0.05] to-transparent" />
+          <div className="absolute inset-0 -translate-x-full animate-[shimmer_1.6s_infinite] bg-gradient-to-r from-transparent via-white/[0.06] to-transparent" />
         </div>
       )}
 
-      {/* 2. Low Quality Image Placeholder (LQIP) Layer: Ultra-fast progressive blur-up */}
-      {lqipSrc && !isLoaded && (
-        <img
-          src={lqipSrc}
-          alt=""
-          aria-hidden="true"
-          className={`absolute inset-0 w-full h-full object-cover scale-105 filter blur-md transition-opacity duration-300 pointer-events-none ${
-            isLqipLoaded ? 'opacity-80' : 'opacity-0'
-          }`}
-          onLoad={() => setIsLqipLoaded(true)}
-          loading="eager"
-          decoding="async"
-          referrerPolicy={referrerPolicy}
-        />
-      )}
-
-      {/* 3. Primary Full-Resolution Image */}
       <img
         ref={imgRef}
         src={src}
@@ -122,17 +97,11 @@ export const LazyImage: React.FC<LazyImageProps> = memo(({
         loading={priority ? 'eager' : 'lazy'}
         decoding="async"
         fetchPriority={priority ? 'high' : 'auto'}
-        onLoad={() => {
-          setIsLoaded(true);
-        }}
-        onError={() => {
-          setHasError(true);
-        }}
+        onLoad={() => setIsLoaded(true)}
+        onError={() => setHasError(true)}
         referrerPolicy={referrerPolicy}
-        className={`w-full h-full object-cover transition-all duration-500 ease-out ${
-          isLoaded 
-            ? 'opacity-100 filter-none scale-100' 
-            : 'opacity-0 filter blur-sm scale-[1.02]'
+        className={`w-full h-full object-cover transition-opacity duration-300 ease-out ${
+          isLoaded ? 'opacity-100' : 'opacity-0'
         } ${className}`}
       />
     </div>

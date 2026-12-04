@@ -28,7 +28,6 @@ import {
   fetchSportsList,
   fetchMatches,
   fetchLiveSportsChannels,
-  getLiveSportsChannels,
   fetchPPVVods,
   fetchPPVVodById,
   isMatchLive,
@@ -42,6 +41,7 @@ import { BannerAd, NativeRectangleAd, NativeAdRow } from './AdBanners';
 interface SportsViewProps {
   onExploreMovies?: () => void;
   onExploreSeries?: () => void;
+  onPlayerActiveChange?: (active: boolean) => void;
 }
 
 type TabType = 'live' | 'upcoming' | 'channels';
@@ -49,6 +49,7 @@ type TabType = 'live' | 'upcoming' | 'channels';
 export const SportsView: React.FC<SportsViewProps> = ({
   onExploreMovies,
   onExploreSeries,
+  onPlayerActiveChange,
 }) => {
   const [categories, setCategories] = useState<SportCategory[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -65,6 +66,13 @@ export const SportsView: React.FC<SportsViewProps> = ({
 
   // Active Stream Player State (Popup Window Modal)
   const [activeMatch, setActiveMatch] = useState<APIMatch | null>(null);
+
+  useEffect(() => {
+    onPlayerActiveChange?.(Boolean(activeMatch));
+    return () => {
+      onPlayerActiveChange?.(false);
+    };
+  }, [activeMatch, onPlayerActiveChange]);
 
   // Category Slider Scroll Ref & Arrow States
   const categoryScrollRef = useRef<HTMLDivElement>(null);
@@ -120,11 +128,13 @@ export const SportsView: React.FC<SportsViewProps> = ({
     loadSportsData();
   }, [loadSportsData]);
 
-  // Auto-refresh match status every 45s
+  // Auto-refresh match status every 90s only when tab is active
   useEffect(() => {
     const interval = setInterval(() => {
-      loadSportsData(true);
-    }, 45000);
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        loadSportsData(true);
+      }
+    }, 90000);
     return () => clearInterval(interval);
   }, [loadSportsData]);
 

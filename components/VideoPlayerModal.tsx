@@ -359,6 +359,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const modalContent = (
     <div
       ref={containerRef}
+      data-mooflix-player="true"
       className="fixed inset-0 z-[999999] w-full bg-black overflow-hidden flex flex-col select-none"
       style={{
         backgroundColor: '#000000',

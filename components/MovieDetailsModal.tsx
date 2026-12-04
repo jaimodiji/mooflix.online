@@ -6,7 +6,6 @@ import { DetailsModalSkeleton } from './Skeletons';
 import { SocialBacklinkShareModal } from './SocialBacklinkShareModal';
 import { getDownloadUrl } from '../utils/playerUtils';
 import { BannerAd, NativeRectangleAd } from './AdBanners';
-import { triggerSmartlink } from '../utils/smartlink';
 
 interface MovieDetailsModalProps {
   item: ContentItem;
@@ -115,6 +114,8 @@ const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
                   src={item.backdrop} 
                   className="w-full h-full object-cover brightness-[0.7]" 
                   alt={item.title} 
+                  loading="eager"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                 />
               ) : (
@@ -149,7 +150,6 @@ const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
 
                   <button 
                     onClick={() => {
-                      if (!showDownloadWindow) triggerSmartlink();
                       setShowDownloadWindow(prev => !prev);
                       setShowTrailer(false);
                     }} 
@@ -307,7 +307,7 @@ const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
                       <div key={actor.id} className="flex flex-col items-center text-center w-18 shrink-0">
                         <div className="w-12 h-12 rounded-full overflow-hidden bg-neutral-800 mb-1.5">
                           {actor.profilePath ? (
-                            <img src={actor.profilePath} alt={actor.name} className="w-full h-full object-cover" />
+                            <img src={actor.profilePath} alt={actor.name} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                           ) : (
                             <div className="w-full h-full flex items-center justify-center text-xs text-neutral-500 font-bold">
                               {actor.name.charAt(0)}
@@ -339,6 +339,8 @@ const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
                           {rec.backdrop || rec.thumbnail ? (
                             <img 
                               src={rec.backdrop || rec.thumbnail} 
+                              loading="lazy"
+                              decoding="async"
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" 
                               alt={rec.title} 
                             />

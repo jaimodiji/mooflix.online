@@ -3,7 +3,6 @@ import { ContentItem } from '../types';
 import { X, Download, ArrowRight, Zap, ShieldCheck } from 'lucide-react';
 import { getDownloadUrl } from '../utils/playerUtils';
 import { NativeRectangleAd } from './AdBanners';
-import { triggerSmartlink } from '../utils/smartlink';
 
 interface DownloadSelectorModalProps {
   item: ContentItem;
@@ -27,7 +26,6 @@ const DownloadSelectorModal: React.FC<DownloadSelectorModalProps> = ({
 
   const handleDownload = () => {
     if (onOpenInAppDownload) {
-      triggerSmartlink();
       onOpenInAppDownload(downloadUrl, 'Direct High-Speed Server (Nxsha)');
     } else {
       window.open(downloadUrl, '_blank', 'noopener,noreferrer');

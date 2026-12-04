@@ -154,10 +154,9 @@ export interface PPVVodDetail {
   views: number;
 }
 
-import { STATIC_247_CHANNELS, STATIC_LIVE_EVENTS, STATIC_UPCOMING_EVENTS } from './sportsStaticData';
-
-// In-memory cache for ondemand.st API (60s caching recommended by API docs)
+// In-memory cache & in-flight deduplication for ondemand.st API (60s caching recommended by API docs)
 let ondemandCache: { data: OnDemandApiResponse; time: number } | null = null;
+let ondemandInFlight: Promise<{ categories: OnDemandCategory[]; allStreams: OnDemandStream[] }> | null = null;
 
 const API_BASE_URL = typeof window !== 'undefined' ? '/api/ondemand' : 'https://ondemand.st/papi/api';
 
@@ -201,146 +200,158 @@ export async function fetchOnDemandStreams(forceRefresh = false): Promise<{ cate
     return processOnDemandData(ondemandCache.data);
   }
 
-  let serverFallbackPayload: OnDemandApiResponse | null = null;
-
-  // 1. Try edge/server proxy endpoint
-  const cacheBust = forceRefresh ? `?t=${now}` : '';
-  const apiData = await fetchJsonWithTimeout(`${API_BASE_URL}/streams${cacheBust}`, 6000);
-  if (apiData) {
-    if (!apiData.isFallback) {
-      ondemandCache = { data: apiData, time: now };
-      return processOnDemandData(apiData);
-    }
-    serverFallbackPayload = apiData;
+  if (!forceRefresh && ondemandInFlight) {
+    return ondemandInFlight;
   }
 
-  // 2. Direct browser CORS fetch to ondemand.st (critical when Cloudflare edge IP is rate-limited/challenged)
-  if (typeof window !== 'undefined') {
-    const directOndemand = await fetchJsonWithTimeout('https://ondemand.st/papi/api/streams', 6500);
-    if (directOndemand) {
-      ondemandCache = { data: { ...directOndemand, isFallback: false }, time: now };
-      return processOnDemandData(directOndemand);
+  const runFetch = async (): Promise<{ categories: OnDemandCategory[]; allStreams: OnDemandStream[] }> => {
+    let serverFallbackPayload: OnDemandApiResponse | null = null;
+
+    // 1. Try edge/server proxy endpoint
+    const cacheBust = forceRefresh ? `?t=${now}` : '';
+    const apiData = await fetchJsonWithTimeout(`${API_BASE_URL}/streams${cacheBust}`, 6000);
+    if (apiData) {
+      if (!apiData.isFallback) {
+        ondemandCache = { data: apiData, time: Date.now() };
+        return processOnDemandData(apiData);
+      }
+      serverFallbackPayload = apiData;
     }
 
-    const directPpv = await fetchJsonWithTimeout('https://api.ppv.st/api/streams', 5500);
-    if (directPpv) {
-      ondemandCache = { data: { ...directPpv, isFallback: false }, time: now };
-      return processOnDemandData(directPpv);
-    }
-  }
+    // 2. Direct browser CORS fetch to ondemand.st (critical when Cloudflare edge IP is rate-limited/challenged)
+    if (typeof window !== 'undefined') {
+      const directOndemand = await fetchJsonWithTimeout('https://ondemand.st/papi/api/streams', 6500);
+      if (directOndemand) {
+        ondemandCache = { data: { ...directOndemand, isFallback: false }, time: Date.now() };
+        return processOnDemandData(directOndemand);
+      }
 
-  // 3. Use server static fallback if live APIs were unreachable
-  if (serverFallbackPayload) {
-    return processOnDemandData(serverFallbackPayload);
-  }
-
-  // 2. Try static public sports JSON dataset (guaranteed 200 OK on Vercel, Netlify, Cloudflare, Firebase, etc.)
-  try {
-    const staticRes = await fetch('/data/sports_streams.json');
-    const staticContentType = staticRes.headers.get('content-type') || '';
-    if (staticRes.ok && (staticContentType.includes('json') || !staticContentType.includes('html'))) {
-      const staticData = await staticRes.json();
-      if (staticData && (staticData['Live Events'] || staticData['24/7 Channels'])) {
-        const categoriesMap = new Map<string, OnDemandStream[]>();
-        
-        const allEvents = [...(staticData['Live Events'] || []), ...(staticData['Upcoming Events'] || [])];
-        allEvents.forEach((ev: any, idx: number) => {
-          const cat = ev.category || 'Sports';
-          if (!categoriesMap.has(cat)) categoriesMap.set(cat, []);
-          categoriesMap.get(cat)!.push({
-            id: ev.id || `ev-${idx}`,
-            name: ev.name,
-            poster: ev.poster || 'https://images.unsplash.com/photo-1540747913346-19e32dc3e97e?w=800',
-            starts_at: ev.status === 'live' ? Math.floor(Date.now() / 1000) - 3600 : Math.floor(Date.now() / 1000) + 3600,
-            ends_at: Math.floor(Date.now() / 1000) + 7200,
-            category_name: cat,
-            status: ev.status === 'live' ? 'live' : 'upcoming',
-            league: cat,
-            viewers: 15000 + (idx * 211) % 25000,
-            always_live: ev.status === 'live' ? 1 : 0,
-            sources: (ev.streams || []).map((s: any, sIdx: number) => ({
-              source: `Server ${sIdx + 1}`,
-              id: `${ev.id || idx}-s${sIdx + 1}`,
-              name: `Server ${sIdx + 1}`,
-              embed: s.url || '',
-              hd: 1,
-            })),
-            iframe: ev.streams?.[0]?.url || '',
-          });
-        });
-
-        const categories: OnDemandCategory[] = Array.from(categoriesMap.entries()).map(([catName, streams], catIdx) => ({
-          category: catName,
-          id: catIdx + 1,
-          streams,
-        }));
-
-        const allStreams: OnDemandStream[] = [];
-        categories.forEach(c => allStreams.push(...c.streams));
-
-        if (allStreams.length > 0) {
-          return { categories, allStreams };
-        }
+      const directPpv = await fetchJsonWithTimeout('https://api.ppv.st/api/streams', 5500);
+      if (directPpv) {
+        ondemandCache = { data: { ...directPpv, isFallback: false }, time: Date.now() };
+        return processOnDemandData(directPpv);
       }
     }
-  } catch (staticErr) {
-    // Continue to built-in fallback
-  }
 
-  // 3. Built-in bundled fallback (0 network calls, 100% offline & deployment guaranteed)
-  const nowSec = Math.floor(Date.now() / 1000);
-  const bundledAllStreams: OnDemandStream[] = [
-    ...STATIC_LIVE_EVENTS.map((m, idx) => {
-      const orig = m.rawOnDemandStream || ({} as any);
-      return {
-        ...orig,
-        id: orig.id || m.id || `live-${idx}`,
-        name: orig.name || m.title,
-        category_name: orig.category_name || m.category || 'Sports',
-        status: 'live' as const,
-        always_live: 1,
-        starts_at: nowSec - 1800,
-        ends_at: nowSec + 7200,
-        viewers: orig.viewers || 18500 + (idx * 211) % 15000,
-        poster: orig.poster || m.poster,
-        sources: orig.sources || m._streamSources || [],
-        iframe: orig.iframe || (m._streamSources?.[0]?.embedUrl) || '',
-      } as OnDemandStream;
-    }),
-    ...STATIC_UPCOMING_EVENTS.map((m, idx) => {
-      const orig = m.rawOnDemandStream || ({} as any);
-      const upcomingStart = nowSec + 3600 * (1 + (idx % 24));
-      return {
-        ...orig,
-        id: orig.id || m.id || `upcoming-${idx}`,
-        name: orig.name || m.title,
-        category_name: orig.category_name || m.category || 'Sports',
-        status: 'upcoming' as const,
-        always_live: 0,
-        starts_at: upcomingStart,
-        ends_at: upcomingStart + 7200,
-        viewers: orig.viewers || 9500 + (idx * 173) % 10000,
-        poster: orig.poster || m.poster,
-        sources: orig.sources || m._streamSources || [],
-        iframe: orig.iframe || (m._streamSources?.[0]?.embedUrl) || '',
-      } as OnDemandStream;
-    }),
-  ];
+    // 3. Use server static fallback if live APIs were unreachable
+    if (serverFallbackPayload) {
+      return processOnDemandData(serverFallbackPayload);
+    }
 
-  const catMap = new Map<string, OnDemandStream[]>();
-  bundledAllStreams.forEach(s => {
-    const c = s.category_name || 'Sports';
-    if (!catMap.has(c)) catMap.set(c, []);
-    catMap.get(c)!.push(s);
+    // 4. Try static public sports JSON dataset
+    try {
+      const staticRes = await fetch('/data/sports_streams.json');
+      const staticContentType = staticRes.headers.get('content-type') || '';
+      if (staticRes.ok && (staticContentType.includes('json') || !staticContentType.includes('html'))) {
+        const staticData = await staticRes.json();
+        if (staticData && (staticData['Live Events'] || staticData['24/7 Channels'])) {
+          const categoriesMap = new Map<string, OnDemandStream[]>();
+          
+          const allEvents = [...(staticData['Live Events'] || []), ...(staticData['Upcoming Events'] || [])];
+          allEvents.forEach((ev: any, idx: number) => {
+            const cat = ev.category || 'Sports';
+            if (!categoriesMap.has(cat)) categoriesMap.set(cat, []);
+            categoriesMap.get(cat)!.push({
+              id: ev.id || `ev-${idx}`,
+              name: ev.name,
+              poster: ev.poster || 'https://images.unsplash.com/photo-1540747913346-19e32dc3e97e?w=800',
+              starts_at: ev.status === 'live' ? Math.floor(Date.now() / 1000) - 3600 : Math.floor(Date.now() / 1000) + 3600,
+              ends_at: Math.floor(Date.now() / 1000) + 7200,
+              category_name: cat,
+              status: ev.status === 'live' ? 'live' : 'upcoming',
+              league: cat,
+              viewers: 15000 + (idx * 211) % 25000,
+              always_live: ev.status === 'live' ? 1 : 0,
+              sources: (ev.streams || []).map((s: any, sIdx: number) => ({
+                source: `Server ${sIdx + 1}`,
+                id: `${ev.id || idx}-s${sIdx + 1}`,
+                name: `Server ${sIdx + 1}`,
+                embed: s.url || '',
+                hd: 1,
+              })),
+              iframe: ev.streams?.[0]?.url || '',
+            });
+          });
+
+          const categories: OnDemandCategory[] = Array.from(categoriesMap.entries()).map(([catName, streams], catIdx) => ({
+            category: catName,
+            id: catIdx + 1,
+            streams,
+          }));
+
+          const allStreams: OnDemandStream[] = [];
+          categories.forEach(c => allStreams.push(...c.streams));
+
+          if (allStreams.length > 0) {
+            return { categories, allStreams };
+          }
+        }
+      }
+    } catch {
+      // Continue to built-in fallback
+    }
+
+    // 5. Lazy-load bundled static fixtures only when live + JSON endpoints are unavailable
+    const { STATIC_LIVE_EVENTS, STATIC_UPCOMING_EVENTS } = await import('./sportsStaticData');
+    const nowSec = Math.floor(Date.now() / 1000);
+    const bundledAllStreams: OnDemandStream[] = [
+      ...STATIC_LIVE_EVENTS.map((m, idx) => {
+        const orig = m.rawOnDemandStream || ({} as any);
+        return {
+          ...orig,
+          id: orig.id || m.id || `live-${idx}`,
+          name: orig.name || m.title,
+          category_name: orig.category_name || m.category || 'Sports',
+          status: 'live' as const,
+          always_live: 1,
+          starts_at: nowSec - 1800,
+          ends_at: nowSec + 7200,
+          viewers: orig.viewers || 18500 + (idx * 211) % 15000,
+          poster: orig.poster || m.poster,
+          sources: orig.sources || m._streamSources || [],
+          iframe: orig.iframe || (m._streamSources?.[0]?.embedUrl) || '',
+        } as OnDemandStream;
+      }),
+      ...STATIC_UPCOMING_EVENTS.map((m, idx) => {
+        const orig = m.rawOnDemandStream || ({} as any);
+        const upcomingStart = nowSec + 3600 * (1 + (idx % 24));
+        return {
+          ...orig,
+          id: orig.id || m.id || `upcoming-${idx}`,
+          name: orig.name || m.title,
+          category_name: orig.category_name || m.category || 'Sports',
+          status: 'upcoming' as const,
+          always_live: 0,
+          starts_at: upcomingStart,
+          ends_at: upcomingStart + 7200,
+          viewers: orig.viewers || 9500 + (idx * 173) % 10000,
+          poster: orig.poster || m.poster,
+          sources: orig.sources || m._streamSources || [],
+          iframe: orig.iframe || (m._streamSources?.[0]?.embedUrl) || '',
+        } as OnDemandStream;
+      }),
+    ];
+
+    const catMap = new Map<string, OnDemandStream[]>();
+    bundledAllStreams.forEach(s => {
+      const c = s.category_name || 'Sports';
+      if (!catMap.has(c)) catMap.set(c, []);
+      catMap.get(c)!.push(s);
+    });
+
+    const bundledCategories: OnDemandCategory[] = Array.from(catMap.entries()).map(([cat, streams], i) => ({
+      category: cat,
+      id: i + 1,
+      streams,
+    }));
+
+    return { categories: bundledCategories, allStreams: bundledAllStreams };
+  };
+
+  ondemandInFlight = runFetch().finally(() => {
+    ondemandInFlight = null;
   });
-
-  const bundledCategories: OnDemandCategory[] = Array.from(catMap.entries()).map(([cat, streams], i) => ({
-    category: cat,
-    id: i + 1,
-    streams,
-  }));
-
-  return { categories: bundledCategories, allStreams: bundledAllStreams };
+  return ondemandInFlight;
 }
 
 function processOnDemandData(data: OnDemandApiResponse): { categories: OnDemandCategory[]; allStreams: OnDemandStream[] } {
@@ -613,8 +624,9 @@ export async function fetchMatches(
   const { allStreams } = await fetchOnDemandStreams(forceRefresh);
   let matches = allStreams.map(convertOnDemandToMatch);
 
-  // If ondemand.st API returned 0 streams, use bundled static events with active timestamps
+  // If ondemand.st API returned 0 streams, lazy-load bundled static events
   if (matches.length === 0) {
+    const { STATIC_LIVE_EVENTS, STATIC_UPCOMING_EVENTS } = await import('./sportsStaticData');
     const nowSec = Math.floor(Date.now() / 1000);
     matches = [...STATIC_LIVE_EVENTS, ...STATIC_UPCOMING_EVENTS].map((m, idx) => {
       const isLive = idx < STATIC_LIVE_EVENTS.length;
@@ -806,25 +818,28 @@ export async function fetchLiveSportsChannels(forceRefresh = false): Promise<Liv
     // Continue to static channels fallback if live feed unavailable
   }
 
-  // 3. Append static channels after live channels (or add their sources as backup servers to matching channels)
-  STATIC_247_CHANNELS.forEach((ch) => {
-    const existing = channelMap.get(ch.id);
-    if (existing) {
-      (ch.sources || []).forEach((src) => {
-        if (src.embedUrl) addSourceToChannel(ch.id, src.embedUrl, src.hd);
-      });
-    } else {
-      channelMap.set(ch.id, {
-        ...ch,
-        sources: (ch.sources || []).map((src, idx) => ({
-          ...src,
-          streamNo: idx + 1,
-          source: `Server ${idx + 1}`,
-          serverName: `Server ${idx + 1}`,
-        })),
-      });
-    }
-  });
+  // 3. Lazy-load static channels fallback or backup servers
+  try {
+    const { STATIC_247_CHANNELS } = await import('./sportsStaticData');
+    STATIC_247_CHANNELS.forEach((ch) => {
+      const existing = channelMap.get(ch.id);
+      if (existing) {
+        (ch.sources || []).forEach((src) => {
+          if (src.embedUrl) addSourceToChannel(ch.id, src.embedUrl, src.hd);
+        });
+      } else {
+        channelMap.set(ch.id, {
+          ...ch,
+          sources: (ch.sources || []).map((src, idx) => ({
+            ...src,
+            streamNo: idx + 1,
+            source: `Server ${idx + 1}`,
+            serverName: `Server ${idx + 1}`,
+          })),
+        });
+      }
+    });
+  } catch {}
 
   return Array.from(channelMap.values());
 }
@@ -841,21 +856,6 @@ export function inferChannelCategory(name: string): string {
   if (n.includes('golf')) return 'Golf';
   if (n.includes('fight') || n.includes('ufc') || n.includes('mma') || n.includes('wrestling') || n.includes('dazn')) return 'Combat Sports';
   return 'Sports';
-}
-
-/**
- * Synchronous complete 219+ channel suite
- */
-export function getLiveSportsChannels(): LiveSportsChannel[] {
-  return STATIC_247_CHANNELS.map((ch) => ({
-    ...ch,
-    sources: (ch.sources || []).map((src, idx) => ({
-      ...src,
-      streamNo: idx + 1,
-      source: `Server ${idx + 1}`,
-      serverName: `Server ${idx + 1}`,
-    })),
-  }));
 }
 
 /**
