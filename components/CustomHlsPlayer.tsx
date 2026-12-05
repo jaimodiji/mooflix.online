@@ -241,6 +241,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   const skipTimerRef = useRef<number | null>(null);
   const lastTapRef = useRef<{ time: number; side: 'left' | 'right' | null }>({ time: 0, side: null });
   const restoredResumeRef = useRef<boolean>(false);
+  const hasRefreshedMidStreamRef = useRef<boolean>(false);
   const lastSavedClockRef = useRef<number>(0);
   const lastProgressReportRef = useRef<{ ts: number; pct: number }>({ ts: 0, pct: -1 });
   const isScrubbingRef = useRef<boolean>(false);
@@ -384,6 +385,13 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     return () => controller.abort();
   }, [tmdbId, mediaType, season, episode]);
 
+  // Reset per-title refs only when title/episode changes (preserved across mid-stream token refresh)
+  useEffect(() => {
+    restoredResumeRef.current = false;
+    switchResumeTimeRef.current = null;
+    hasRefreshedMidStreamRef.current = false;
+  }, [tmdbId, mediaType, season, episode]);
+
   // Resolve stream sources list once per title/episode/retry
   useEffect(() => {
     if (!tmdbId) {
@@ -395,8 +403,6 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     const controller = new AbortController();
     let mounted = true;
 
-    restoredResumeRef.current = false;
-    switchResumeTimeRef.current = null;
     setStreamStatus('loading');
     setErrorMsg('');
     setIsBuffering(true);
@@ -558,10 +564,19 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     const advanceOrFail = (fallbackMsg: string) => {
       if (!mounted) return;
       clearWatchdog();
+      if (videoEl.currentTime > 2) {
+        switchResumeTimeRef.current = videoEl.currentTime;
+      }
       if (activeSourceIndex + 1 < streamSources.length) {
         const nextSource = streamSources[activeSourceIndex + 1];
         showToast(`Switching to ${nextSource.label}...`);
         setActiveSourceIndex((idx) => idx + 1);
+        return;
+      }
+      if (!hasRefreshedMidStreamRef.current && (settledReady || (switchResumeTimeRef.current ?? 0) > 5)) {
+        hasRefreshedMidStreamRef.current = true;
+        showToast('Refreshing stream connection...');
+        setRetryCount((c) => c + 1);
         return;
       }
       setStreamStatus('error');
@@ -676,7 +691,10 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       hls.on(Hls.Events.ERROR, (_event, errData) => {
         if (!mounted || !errData?.fatal) return;
         const details = errData.details;
+        const statusCode = Number((errData as any)?.response?.code || 0);
         if (
+          statusCode === 401 ||
+          statusCode === 403 ||
           details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
           details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT ||
           details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR
@@ -684,12 +702,12 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           advanceOrFail('Playback interrupted on Server 1. Switching to Server 2 or Server 3...');
           return;
         }
-        if (errData.type === Hls.ErrorTypes.NETWORK_ERROR && fatalNetRetries < 1) {
+        if (errData.type === Hls.ErrorTypes.NETWORK_ERROR && fatalNetRetries < 3) {
           fatalNetRetries += 1;
           hls.startLoad();
           return;
         }
-        if (errData.type === Hls.ErrorTypes.MEDIA_ERROR && fatalMediaRecoveries < 1) {
+        if (errData.type === Hls.ErrorTypes.MEDIA_ERROR && fatalMediaRecoveries < 2) {
           fatalMediaRecoveries += 1;
           hls.recoverMediaError();
           return;

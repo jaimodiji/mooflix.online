@@ -165,6 +165,7 @@ function isHevcMp4Url(rawUrl: string): boolean {
 
 interface ProbeOutcome {
   ok: boolean;
+  status?: number;
   referer: string;
   allowDirectCors: boolean;
 }
@@ -201,26 +202,26 @@ async function probeStreamWithReferer(
     const finalUrl = res.url || streamUrl;
     if (!isSafeExternalHttpUrl(finalUrl)) {
       res.body?.cancel().catch(() => {});
-      return { ok: false, referer, allowDirectCors: false };
+      return { ok: false, status: res.status, referer, allowDirectCors: false };
     }
     const ct = (res.headers.get("content-type") || "").toLowerCase();
     const acao = (res.headers.get("access-control-allow-origin") || "").trim();
 
     if (!res.ok || ct.includes("text/html") || ct.includes("video/x-matroska")) {
       res.body?.cancel().catch(() => {});
-      return { ok: false, referer, allowDirectCors: false };
+      return { ok: false, status: res.status, referer, allowDirectCors: false };
     }
 
     if (ct.includes("text/plain")) {
       const sample = (await res.text()).slice(0, 64).trimStart();
       if (!sample.startsWith("#EXTM3U")) {
-        return { ok: false, referer, allowDirectCors: false };
+        return { ok: false, status: res.status, referer, allowDirectCors: false };
       }
-      return { ok: true, referer, allowDirectCors: acao === "*" };
+      return { ok: true, status: res.status, referer, allowDirectCors: acao === "*" };
     }
 
     res.body?.cancel().catch(() => {});
-    return { ok: true, referer, allowDirectCors: acao === "*" };
+    return { ok: true, status: res.status, referer, allowDirectCors: acao === "*" };
   } catch {
     return { ok: false, referer, allowDirectCors: false };
   }
@@ -265,12 +266,15 @@ function readEnvKey(): string {
   }
 }
 
-async function getNxshaPayloadKey(): Promise<string | null> {
+async function getNxshaPayloadKey(forceRefresh = false): Promise<string | null> {
   const envKey = readEnvKey();
   if (envKey) return envKey;
 
-  if (cachedNxshaKey && Date.now() - cachedNxshaKey.fetchedAt < NXSHA_KEY_TTL_MS) {
+  if (!forceRefresh && cachedNxshaKey && Date.now() - cachedNxshaKey.fetchedAt < NXSHA_KEY_TTL_MS) {
     return cachedNxshaKey.value;
+  }
+  if (forceRefresh) {
+    cachedNxshaKey = null;
   }
 
   if (nxshaKeyPromise) return nxshaKeyPromise;
@@ -284,17 +288,14 @@ async function getNxshaPayloadKey(): Promise<string | null> {
       );
       if (!htmlRes.ok) return null;
       const html = await htmlRes.text();
-      const initialChunks = Array.from(
+      // Prioritize page chunks at the tail and skip runtime/turbopack/polyfill chunks to stay lean on edge workers
+      const rawChunks = Array.from(
         new Set(html.match(/\/_next\/static\/chunks\/[^"'\s<>]+\.js/g) || [])
-      ).slice(0, 12);
-
-      const initialBodies = await Promise.all(
-        initialChunks.map((chunkPath) =>
-          fetchWithTimeout(`${NXSHA_BASE_URL}${chunkPath}`, { headers: { "User-Agent": DEFAULT_UA } }, 3500)
-            .then((r) => (r.ok ? r.text() : ""))
-            .catch(() => "")
-        )
       );
+      const filteredChunks = rawChunks
+        .filter((c) => !/(turbopack|webpack|polyfills|framework|main-app)/i.test(c))
+        .reverse()
+        .slice(0, 6);
 
       const extractKeyFromJs = (jsText: string): string | null => {
         const idx = jsText.indexOf("AES.decrypt(");
@@ -304,36 +305,45 @@ async function getNxshaPayloadKey(): Promise<string | null> {
         return match ? match[1] : null;
       };
 
-      for (const body of initialBodies) {
-        const found = extractKeyFromJs(body);
-        if (found) {
-          cachedNxshaKey = { value: found, fetchedAt: Date.now() };
-          return found;
-        }
-      }
-
       const nestedSet = new Set<string>();
-      for (const body of initialBodies) {
-        for (const m of body.match(/static\/chunks\/[a-z0-9_-]+\.js/gi) || []) {
-          const path = `/_next/${m}`;
-          if (!initialChunks.includes(path)) nestedSet.add(path);
+      for (let i = 0; i < filteredChunks.length; i += 3) {
+        const batch = filteredChunks.slice(i, i + 3);
+        const bodies = await Promise.all(
+          batch.map((chunkPath) =>
+            fetchWithTimeout(`${NXSHA_BASE_URL}${chunkPath}`, { headers: { "User-Agent": DEFAULT_UA } }, 3500)
+              .then((r) => (r.ok ? r.text() : ""))
+              .catch(() => "")
+          )
+        );
+        for (const body of bodies) {
+          const found = extractKeyFromJs(body);
+          if (found) {
+            cachedNxshaKey = { value: found, fetchedAt: Date.now() };
+            return found;
+          }
+          for (const m of body.match(/static\/chunks\/[a-z0-9_-]+\.js/gi) || []) {
+            const path = `/_next/${m}`;
+            if (!rawChunks.includes(path)) nestedSet.add(path);
+          }
         }
       }
 
-      const nestedChunks = Array.from(nestedSet).slice(0, 8);
-      const nestedBodies = await Promise.all(
-        nestedChunks.map((chunkPath) =>
-          fetchWithTimeout(`${NXSHA_BASE_URL}${chunkPath}`, { headers: { "User-Agent": DEFAULT_UA } }, 3500)
-            .then((r) => (r.ok ? r.text() : ""))
-            .catch(() => "")
-        )
-      );
-
-      for (const body of nestedBodies) {
-        const found = extractKeyFromJs(body);
-        if (found) {
-          cachedNxshaKey = { value: found, fetchedAt: Date.now() };
-          return found;
+      const nestedChunks = Array.from(nestedSet).reverse().slice(0, 5);
+      for (let i = 0; i < nestedChunks.length; i += 3) {
+        const batch = nestedChunks.slice(i, i + 3);
+        const bodies = await Promise.all(
+          batch.map((chunkPath) =>
+            fetchWithTimeout(`${NXSHA_BASE_URL}${chunkPath}`, { headers: { "User-Agent": DEFAULT_UA } }, 3500)
+              .then((r) => (r.ok ? r.text() : ""))
+              .catch(() => "")
+          )
+        );
+        for (const body of bodies) {
+          const found = extractKeyFromJs(body);
+          if (found) {
+            cachedNxshaKey = { value: found, fetchedAt: Date.now() };
+            return found;
+          }
         }
       }
     } catch {}
@@ -422,111 +432,126 @@ async function resolveNxshaSources(
   episode: number,
   imdbId: string
 ): Promise<ResolvedSource[]> {
-  const key = await getNxshaPayloadKey();
-  if (!key) return [];
+  let activeKey = await getNxshaPayloadKey();
+  if (!activeKey) return [];
 
-  const providers: Array<{ scraper: string; preferRef: string; fallbackRef: string }> = [
-    { scraper: "nitro", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER },
-    { scraper: "icemango", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER },
-    { scraper: "purstream", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER },
-    { scraper: "castle", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER },
-    { scraper: "mahalala", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER },
+  const providers: Array<{ scraper: string; preferRef: string; fallbackRef: string; maxPick: number }> = [
+    { scraper: "nitro", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: 2 },
+    { scraper: "icemango", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: 1 },
+    { scraper: "purstream", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: 1 },
+    { scraper: "castle", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: 2 },
+    { scraper: "mahalala", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: 2 },
   ];
 
   const embedReferer = isTv
     ? `${NXSHA_BASE_URL}/embed/tv/${encodeURIComponent(tmdbId)}/${season}/${episode}`
     : `${NXSHA_BASE_URL}/embed/movie/${encodeURIComponent(tmdbId)}`;
 
-  const settled = await Promise.allSettled(
-    providers.map(async ({ scraper, preferRef, fallbackRef }) => {
-      const q = encodeURIComponent(
-        encryptNxshaPayload(
-          {
-            ex_lang: false,
-            provider: scraper,
-            tmdbId,
-            imdb_id: imdbId || undefined,
-            type: isTv ? "tv" : "movie",
-            season,
-            episode,
-          },
-          key
-        )
-      );
-      const res = await fetchWithTimeout(
-        `${NXSHA_BASE_URL}/api/sources?q=${q}`,
+  const queryProvider = async (
+    cfg: { scraper: string; preferRef: string; fallbackRef: string; maxPick: number },
+    key: string
+  ): Promise<{ sources: ResolvedSource[]; decryptFailed: boolean }> => {
+    const q = encodeURIComponent(
+      encryptNxshaPayload(
         {
-          headers: {
-            "User-Agent": DEFAULT_UA,
-            Referer: embedReferer,
-            Accept: "application/json",
-          },
+          ex_lang: false,
+          provider: cfg.scraper,
+          tmdbId,
+          imdb_id: imdbId || undefined,
+          type: isTv ? "tv" : "movie",
+          season,
+          episode,
         },
-        4500
-      );
-      if (!res.ok) return [] as ResolvedSource[];
-      const json: any = await res.json();
-      const decrypted = decryptNxshaHash(json?._hash, key);
-      if (!decrypted) {
-        cachedNxshaKey = null;
-        return [] as ResolvedSource[];
-      }
-      const rawList: any[] = Array.isArray(decrypted?.sources) ? decrypted.sources : [];
-      const usable = rawList.filter(
-        (s) =>
-          s &&
-          typeof s.url === "string" &&
-          !s.isEmbed &&
-          String(s.type || "").toLowerCase() !== "embed" &&
-          isSafeExternalHttpUrl(s.url.trim())
-      );
-      if (usable.length === 0) return [] as ResolvedSource[];
+        key
+      )
+    );
+    const res = await fetchWithTimeout(
+      `${NXSHA_BASE_URL}/api/sources?q=${q}`,
+      {
+        headers: {
+          "User-Agent": DEFAULT_UA,
+          Referer: embedReferer,
+          Accept: "application/json",
+        },
+      },
+      4500
+    );
+    if (!res.ok) return { sources: [], decryptFailed: false };
+    const json: any = await res.json();
+    if (!json?._hash) return { sources: [], decryptFailed: false };
+    const decrypted = decryptNxshaHash(json._hash, key);
+    if (!decrypted) {
+      return { sources: [], decryptFailed: true };
+    }
+    const rawList: any[] = Array.isArray(decrypted?.sources) ? decrypted.sources : [];
+    const usable = rawList.filter(
+      (s) =>
+        s &&
+        typeof s.url === "string" &&
+        !s.isEmbed &&
+        String(s.type || "").toLowerCase() !== "embed" &&
+        isSafeExternalHttpUrl(s.url.trim())
+    );
+    if (usable.length === 0) return { sources: [], decryptFailed: false };
 
-      const ordered =
-        scraper === "mahalala"
-          ? [...usable]
-              .sort(
-                (a, b) =>
-                  scoreNxshaMp4Candidate(String(b.label || b.quality || ""), b.url) -
-                  scoreNxshaMp4Candidate(String(a.label || a.quality || ""), a.url)
-              )
-              .slice(0, 3)
-          : usable.slice(0, 2);
+    const ordered =
+      cfg.scraper === "mahalala"
+        ? [...usable]
+            .sort(
+              (a, b) =>
+                scoreNxshaMp4Candidate(String(b.label || b.quality || ""), b.url) -
+                scoreNxshaMp4Candidate(String(a.label || a.quality || ""), a.url)
+            )
+            .slice(0, cfg.maxPick)
+        : usable.slice(0, cfg.maxPick);
 
-      const probed = await Promise.all(
-        ordered.map(async (item, idx) => {
-          const rawUrl = item.url.trim();
-          const kind = detectStreamType(rawUrl, item.type);
-          let probe = await probeStreamWithReferer(rawUrl, preferRef, item.type);
-          if (!probe.ok && fallbackRef && fallbackRef !== preferRef) {
-            probe = await probeStreamWithReferer(rawUrl, fallbackRef, item.type);
-          }
-          if (!probe.ok) return null;
+    const probed = await Promise.all(
+      ordered.map(async (item, idx) => {
+        const rawUrl = item.url.trim();
+        const kind = detectStreamType(rawUrl, item.type);
+        let probe = await probeStreamWithReferer(rawUrl, cfg.preferRef, item.type);
+        if (!probe.ok && (probe.status === 401 || probe.status === 403) && cfg.fallbackRef !== cfg.preferRef) {
+          probe = await probeStreamWithReferer(rawUrl, cfg.fallbackRef, item.type);
+        }
+        if (!probe.ok) return null;
 
-          const label = formatNxshaLabel(scraper, item.label, item.quality);
-          // Serve direct CORS-enabled MP4s directly to avoid serverless byte limits & improve seeking
-          const finalUrl =
-            kind === "mp4" && probe.allowDirectCors ? rawUrl : toProxyUrl(rawUrl, probe.referer);
+        const label = formatNxshaLabel(cfg.scraper, item.label, item.quality);
+        const finalUrl =
+          kind === "mp4" && probe.allowDirectCors ? rawUrl : toProxyUrl(rawUrl, probe.referer);
 
-          return {
-            id: `nx-${scraper}-${idx}`,
-            label,
-            quality: String(item.quality || item.label || "HD").replace(/\s*-\s*\[NX\]/gi, "").trim() || "HD",
-            streamType: kind,
-            isHevc: isHevcMp4Url(rawUrl),
-            url: finalUrl,
-          } as ResolvedSource;
-        })
-      );
+        return {
+          id: `nx-${cfg.scraper}-${idx}`,
+          label,
+          quality: String(item.quality || item.label || "HD").replace(/\s*-\s*\[NX\]/gi, "").trim() || "HD",
+          streamType: kind,
+          isHevc: isHevcMp4Url(rawUrl),
+          url: finalUrl,
+        } as ResolvedSource;
+      })
+    );
 
-      return probed.filter((x): x is ResolvedSource => Boolean(x));
-    })
+    return {
+      sources: probed.filter((x): x is ResolvedSource => Boolean(x)),
+      decryptFailed: false,
+    };
+  };
+
+  let settled = await Promise.allSettled(providers.map((cfg) => queryProvider(cfg, activeKey!)));
+  const needsKeyRefresh = settled.some(
+    (item) => item.status === "fulfilled" && item.value.decryptFailed
   );
+  if (needsKeyRefresh) {
+    const refreshedKey = await getNxshaPayloadKey(true);
+    if (refreshedKey && refreshedKey !== activeKey) {
+      activeKey = refreshedKey;
+      settled = await Promise.allSettled(providers.map((cfg) => queryProvider(cfg, activeKey!)));
+    }
+  }
 
   const results: ResolvedSource[] = [];
   for (const item of settled) {
-    if (item.status === "fulfilled" && item.value.length > 0) {
-      results.push(...item.value);
+    if (item.status === "fulfilled" && item.value.sources.length > 0) {
+      results.push(...item.value.sources);
     }
   }
   return results;
@@ -638,7 +663,7 @@ async function resolvePrimarySources(
       return { sources: [], error: data?.error || "Primary stream unavailable" };
     }
 
-    const candidates = rawSources.slice(0, 4);
+    const candidates = rawSources.slice(0, 2);
     const probeResults = await Promise.all(
       candidates.map((s) => probePlayableUrl(s.url, PRIMARY_REFERER))
     );
@@ -718,7 +743,7 @@ async function resolveBackupSources(
 
     if (data?.available === false || backupUrls.length === 0) return { sources: [] };
 
-    const candidates = backupUrls.slice(0, 4);
+    const candidates = backupUrls.slice(0, 2);
     const probeResults = await Promise.all(
       candidates.map((s) => probePlayableUrl(s.url, BACKUP_REFERER))
     );
@@ -830,7 +855,7 @@ export async function handleCustomPlayerStreamResolve(
         thumbnailsUrl: primaryHit.thumbnailsUrl || backupHit.thumbnailsUrl,
       },
       200,
-      "public, max-age=120"
+      "no-cache, no-store, must-revalidate"
     );
   }
 
