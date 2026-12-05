@@ -1,0 +1,193 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Clock, ExternalLink, ShieldCheck } from 'lucide-react';
+import {
+  getRemainingAdFreeMs,
+  getSafeSmartlinkUrl,
+  grantFiveHourAdFreePass,
+  markAdFreePopupShownInSession,
+  shouldAutoShowAdFreePopup,
+} from '../utils/smartlink';
+
+const POST_CLICK_WAIT_MS = 15 * 1000;
+
+const isDirectPlayerRoute = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  const path = window.location.pathname.toLowerCase();
+  return /^\/(watch|play|sport\/play|sports\/play|embed)(\/|$)/.test(path);
+};
+
+export const AdFreeSmartlinkModal: React.FC = () => {
+  const [isVisible, setIsVisible] = useState(false);
+  const [unlockDeadline, setUnlockDeadline] = useState<number | null>(null);
+  const completedRef = useRef(false);
+
+  const smartlinkUrl = getSafeSmartlinkUrl();
+
+  useEffect(() => {
+    if (isDirectPlayerRoute()) return;
+
+    let timer: number | undefined;
+    if (shouldAutoShowAdFreePopup()) {
+      timer = window.setTimeout(() => {
+        if (isDirectPlayerRoute() || !shouldAutoShowAdFreePopup()) return;
+        markAdFreePopupShownInSession();
+        completedRef.current = false;
+        setUnlockDeadline(null);
+        setIsVisible(true);
+      }, 3200);
+    }
+
+    const handleManualOpen = () => {
+      if (isDirectPlayerRoute()) return;
+      if (getRemainingAdFreeMs() > 0) return;
+      completedRef.current = false;
+      setUnlockDeadline(null);
+      setIsVisible(true);
+    };
+
+    window.addEventListener('mooflix:open-adfree-popup', handleManualOpen);
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      window.removeEventListener('mooflix:open-adfree-popup', handleManualOpen);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isVisible || unlockDeadline === null) return;
+
+    const tick = () => {
+      if (unlockDeadline - Date.now() <= 0) {
+        if (!completedRef.current) {
+          completedRef.current = true;
+          grantFiveHourAdFreePass();
+          setIsVisible(false);
+          setUnlockDeadline(null);
+        }
+      }
+    };
+
+    tick();
+    const interval = window.setInterval(tick, 250);
+    document.addEventListener('visibilitychange', tick);
+
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, [isVisible, unlockDeadline]);
+
+  const handleAdClick = () => {
+    if (unlockDeadline !== null) return;
+    completedRef.current = false;
+    setUnlockDeadline(Date.now() + POST_CLICK_WAIT_MS);
+  };
+
+  if (!isVisible || isDirectPlayerRoute()) return null;
+
+  const isWaitingUnlock = unlockDeadline !== null;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ad-free-popup-title"
+      className="fixed inset-0 z-[135] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
+    >
+      <div className="relative w-full max-w-[390px] rounded-2xl bg-[#0e0e14] border border-white/15 p-5 sm:p-6 shadow-[0_24px_64px_rgba(0,0,0,0.9),0_0_32px_rgba(229,9,20,0.16)] overflow-hidden">
+        <div className="absolute -top-16 -right-16 w-40 h-40 bg-[#e50914]/15 rounded-full blur-3xl pointer-events-none" />
+
+        <div className="relative flex items-center gap-3 mb-4">
+          <div
+            className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 border ${
+              isWaitingUnlock
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+                : 'bg-[#e50914]/15 border-[#e50914]/40 text-[#ff4d57]'
+            }`}
+          >
+            {isWaitingUnlock ? <Clock size={22} /> : <ShieldCheck size={22} />}
+          </div>
+          <div className="min-w-0">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-neutral-400">
+              MooFlix Pass
+            </p>
+            <h2
+              id="ad-free-popup-title"
+              className="text-lg sm:text-xl font-bold text-white leading-tight tracking-tight"
+            >
+              {isWaitingUnlock ? 'Unlocking 5 Hours Ad-Free' : 'Unlock 5 Hours Ad-Free'}
+            </h2>
+          </div>
+        </div>
+
+        {isWaitingUnlock ? (
+          <div className="relative space-y-4">
+            <p className="text-sm text-neutral-300 leading-relaxed">
+              Your 5 hours ad-free access is activating. It will unlock automatically in a moment.
+            </p>
+
+            {smartlinkUrl ? (
+              <a
+                href={smartlinkUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-gradient-to-r from-[#e50914] to-[#b90710] hover:from-[#f40612] hover:to-[#d10813] active:scale-[0.98] text-white font-bold text-sm shadow-lg shadow-[#e50914]/30 flex items-center justify-center gap-2 transition-all cursor-pointer text-center"
+              >
+                <span>15 seconds to unlock click here</span>
+                <ExternalLink size={16} className="shrink-0" />
+              </a>
+            ) : (
+              <button
+                type="button"
+                className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-gradient-to-r from-[#e50914] to-[#b90710] hover:from-[#f40612] hover:to-[#d10813] active:scale-[0.98] text-white font-bold text-sm shadow-lg shadow-[#e50914]/30 flex items-center justify-center gap-2 transition-all cursor-pointer text-center"
+              >
+                <span>15 seconds to unlock click here</span>
+                <ExternalLink size={16} className="shrink-0" />
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="relative space-y-4">
+            <p className="text-sm text-neutral-300 leading-relaxed">
+              Tap once to visit our sponsor link and unlock{' '}
+              <span className="text-white font-semibold tabular-nums">5 hours</span> of smooth, ad-free streaming.
+            </p>
+
+            <div className="rounded-xl bg-white/[0.04] border border-white/10 px-4 py-3 flex items-center justify-between">
+              <span className="text-xs font-medium text-neutral-400 flex items-center gap-2">
+                <Clock size={15} className="text-[#ff4d57]" />
+                Ad-Free Access
+              </span>
+              <span className="text-sm font-bold text-white tabular-nums">
+                5 Hours (05:00:00)
+              </span>
+            </div>
+
+            {smartlinkUrl ? (
+              <a
+                href={smartlinkUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={handleAdClick}
+                className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-gradient-to-r from-[#e50914] to-[#b90710] hover:from-[#f40612] hover:to-[#d10813] active:scale-[0.98] text-white font-bold text-sm shadow-lg shadow-[#e50914]/30 flex items-center justify-center gap-2 transition-all cursor-pointer"
+              >
+                <span>Unlock 5 Hours Ad-Free</span>
+                <ExternalLink size={16} className="shrink-0" />
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={handleAdClick}
+                className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-gradient-to-r from-[#e50914] to-[#b90710] hover:from-[#f40612] hover:to-[#d10813] active:scale-[0.98] text-white font-bold text-sm shadow-lg shadow-[#e50914]/30 flex items-center justify-center gap-2 transition-all cursor-pointer"
+              >
+                <span>Unlock 5 Hours Ad-Free</span>
+                <ExternalLink size={16} className="shrink-0" />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default AdFreeSmartlinkModal;

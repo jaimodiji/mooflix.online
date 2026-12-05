@@ -4,7 +4,6 @@ import { ContentItem, ExtendedDetails, Episode, PlayConfig } from '../types';
 import { fetchExtendedDetails, fetchEpisodes } from '../services/tmdbService';
 import { SocialBacklinkShareModal } from './SocialBacklinkShareModal';
 import { getDownloadUrl } from '../utils/playerUtils';
-import { BannerAd, NativeRectangleAd } from './AdBanners';
 
 interface SeriesDetailsModalProps {
   item: ContentItem;
@@ -291,9 +290,6 @@ const SeriesDetailsModal: React.FC<SeriesDetailsModalProps> = ({
                 {item.description || 'No description available.'}
               </p>
 
-              {/* High-Visibility Banner Above Episodes */}
-              <BannerAd className="my-2" />
-
               {/* Episodes Section - OTT Platform Style */}
               <div className="pt-4 border-t border-white/[0.08]">
                 <div className="flex items-center justify-between mb-3">
@@ -520,9 +516,6 @@ const SeriesDetailsModal: React.FC<SeriesDetailsModalProps> = ({
                   </div>
                 </div>
               )}
-
-              {/* High-RPM Dual MREC / Single Mobile Rectangle Before Recommendations */}
-              <NativeRectangleAd dualOnDesktop className="pt-2" />
 
               {/* More Like This (Recommended Series) */}
               <div className="pt-4 border-t border-white/[0.06]">

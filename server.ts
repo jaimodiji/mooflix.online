@@ -9,6 +9,12 @@ import { GoogleGenAI } from "@google/genai";
 import { renderPageWithSeo } from "./server/seoPrerender.js";
 import { registerVidlyProxy } from "./server/vidlyProxy.ts";
 import { checkVidboltAvailability, handleVidboltProxy } from "./server/vidboltProxy.ts";
+import {
+  handleCustomPlayerStreamResolve,
+  handleCustomPlayerProxy,
+  handleCustomPlayerSubtitles,
+} from "./server/customPlayerStream.ts";
+import { Readable } from "node:stream";
 
 dotenv.config();
 
@@ -574,9 +580,8 @@ app.get("/api/player/resolve", async (req, res) => {
     "Accept": "text/html,application/json,*/*;q=0.8",
   };
 
-  // 2. Parallel availability checks for Server 1 (VidBolt), Backup 1 (Play4U), Backup 2 (Nxsha)
-  const checkServer1 = (): Promise<boolean | "unknown"> =>
-    checkVidboltAvailability(tmdbId, isTv, season, episode);
+  // 2. Parallel availability checks for Server 1 (Custom HLS), Backup 1 (Play4U), Backup 2 (Nxsha)
+  const checkServer1 = async (): Promise<boolean | "unknown"> => (tmdbId ? true : "unknown");
 
   const checkServer2 = async (): Promise<boolean | "unknown"> => {
     if (!imdbId || !imdbId.startsWith("tt")) return false;
@@ -1427,6 +1432,69 @@ app.use("/api/vidbolt", async (req, res) => {
   } catch (err: any) {
     console.error("VidBolt proxy error:", err?.message || err);
     return res.status(502).send("Unable to load VidBolt player");
+  }
+});
+
+// Custom Ad-Free HLS Player Stream API & Proxy for Server 1
+app.get("/api/custom-player/stream", async (req, res) => {
+  try {
+    const fullUrl = `${req.protocol}://${req.get("host") || "localhost"}${req.originalUrl}`;
+    const edgeRes = await handleCustomPlayerStreamResolve(new URL(fullUrl), TMDB_RESOLVE_KEY);
+    res.status(edgeRes.status);
+    edgeRes.headers.forEach((value, key) => {
+      res.setHeader(key, value);
+    });
+    return res.send(await edgeRes.text());
+  } catch (err: any) {
+    return res.status(502).json({ available: false, error: err?.message || "Stream resolver error" });
+  }
+});
+
+app.get("/api/custom-player/subtitles", async (req, res) => {
+  try {
+    const fullUrl = `${req.protocol}://${req.get("host") || "localhost"}${req.originalUrl}`;
+    const edgeRes = await handleCustomPlayerSubtitles(new URL(fullUrl));
+    res.status(edgeRes.status);
+    edgeRes.headers.forEach((value, key) => {
+      res.setHeader(key, value);
+    });
+    return res.send(await edgeRes.text());
+  } catch {
+    return res.json({ tracks: [] });
+  }
+});
+
+app.get("/api/custom-player/proxy", async (req, res) => {
+  try {
+    const fullUrl = `${req.protocol}://${req.get("host") || "localhost"}${req.originalUrl}`;
+    const webReq = new Request(fullUrl, {
+      method: req.method,
+      headers: req.headers as Record<string, string>,
+    });
+    const edgeRes = await handleCustomPlayerProxy(webReq, new URL(fullUrl));
+    res.status(edgeRes.status);
+    edgeRes.headers.forEach((value, key) => {
+      const lower = key.toLowerCase();
+      if (lower !== "content-encoding" && lower !== "transfer-encoding") {
+        res.setHeader(key, value);
+      }
+    });
+    if (edgeRes.body && typeof Readable.fromWeb === "function") {
+      const nodeStream = Readable.fromWeb(edgeRes.body as any);
+      res.on("close", () => {
+        try {
+          nodeStream.destroy();
+        } catch {}
+      });
+      nodeStream.on("error", () => {
+        if (!res.headersSent) res.status(502);
+        res.end();
+      });
+      return nodeStream.pipe(res);
+    }
+    return res.send(Buffer.from(await edgeRes.arrayBuffer()));
+  } catch {
+    return res.status(504).send("Custom stream proxy timeout");
   }
 });
 

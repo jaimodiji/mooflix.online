@@ -1,5 +1,10 @@
 import { BLOG_POSTS } from "../services/blogData";
 import { checkVidboltAvailability, handleVidboltProxy } from "./vidboltProxy";
+import {
+  handleCustomPlayerStreamResolve,
+  handleCustomPlayerProxy,
+  handleCustomPlayerSubtitles,
+} from "./customPlayerStream";
 
 const BASE_URL = "https://mooflix.online";
 const FALLBACK_TMDB_KEY = "f4c3361d4917e9f25f79f339356eb8d9";
@@ -135,8 +140,7 @@ async function handlePlayerResolve(url: URL, env: EdgeEnv): Promise<Response> {
     Accept: "text/html,application/json,*/*;q=0.8",
   };
 
-  const checkServer1 = (): Promise<boolean | "unknown"> =>
-    checkVidboltAvailability(tmdbId, isTv, season, episode);
+  const checkServer1 = async (): Promise<boolean | "unknown"> => (tmdbId ? true : "unknown");
 
   const checkServer2 = async (): Promise<boolean | "unknown"> => {
     if (!imdbId || !imdbId.startsWith("tt")) return false;
@@ -1020,6 +1024,15 @@ export async function handleEdgeRequest(req: Request, env: EdgeEnv = {}): Promis
 
   if (path === "/api/player/resolve") {
     return handlePlayerResolve(url, env);
+  }
+  if (path === "/api/custom-player/stream") {
+    return handleCustomPlayerStreamResolve(url, env.TMDB_API_KEY || FALLBACK_TMDB_KEY);
+  }
+  if (path === "/api/custom-player/proxy") {
+    return handleCustomPlayerProxy(req, url);
+  }
+  if (path === "/api/custom-player/subtitles") {
+    return handleCustomPlayerSubtitles(url);
   }
   if (path === "/api/player/proxy") {
     return handlePlayerProxy(req, url);

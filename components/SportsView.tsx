@@ -36,7 +36,6 @@ import {
 } from '../services/sportsService';
 import SportMatchCard from './SportMatchCard';
 import SportStreamModal from './SportStreamModal';
-import { BannerAd, NativeRectangleAd, NativeAdRow } from './AdBanners';
 
 interface SportsViewProps {
   onExploreMovies?: () => void;
@@ -515,9 +514,6 @@ export const SportsView: React.FC<SportsViewProps> = ({
           </div>
         </div>
 
-        {/* High-Visibility Adsterra Sports Leaderboard */}
-        <BannerAd className="my-2" />
-
         {/* 3. MAIN CONTENT AREA */}
         {loading ? (
           /* Loading Skeletons */
@@ -818,10 +814,6 @@ export const SportsView: React.FC<SportsViewProps> = ({
             )}
           </div>
         )}
-
-        {/* High-RPM Native + MREC Units at Bottom of Sports Hub */}
-        <NativeAdRow />
-        <NativeRectangleAd dualOnDesktop />
       </div>
 
       {/* 4. ACTIVE LIVE MATCH / STREAM POPUP MODAL (Window modal like movie/series details) */}

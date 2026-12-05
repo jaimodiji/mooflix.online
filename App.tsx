@@ -11,10 +11,8 @@ import Footer from './components/Footer';
 import type { StaticPageType } from './components/StaticPagesModal';
 
 import FloatingTelegramButton from './components/FloatingTelegramButton';
-import BookmarkNoticePopup from './components/BookmarkNoticePopup';
 import TelegramJoinModal from './components/TelegramJoinModal';
-import MonetizationLayer from './components/MonetizationLayer';
-import { BannerAd, NativeAdRow, StickyBottomAd } from './components/AdBanners';
+import AdFreeSmartlinkModal from './components/AdFreeSmartlinkModal';
 import { MovieRowSkeleton, MovieGridSkeleton, HeroSkeleton } from './components/Skeletons';
 
 // Lazy-loaded components for ultra-fast, lightweight initial loading
@@ -1345,8 +1343,6 @@ const App: React.FC = () => {
                   )}
                   
                   <div className="relative z-10 px-4 md:px-12 mt-2 md:mt-4">
-                    {/* Above-the-Fold Adsterra Leaderboard (728x90 Desktop / 320x50 Mobile) */}
-                    <BannerAd className="pt-2 pb-1" />
                     <div className="space-y-8 md:space-y-12 pb-12 pt-4">
                       {/* Initial Skeletons when fetching home data */}
                       {loading && trendingMovies.length === 0 && (
@@ -1455,14 +1451,8 @@ const App: React.FC = () => {
 
                         if (!rowContent) return null;
 
-                        return (
-                          <React.Fragment key={rowKey}>
-                            {rowContent}
-                            {(idx === 2 || idx === 6) && <NativeAdRow />}
-                          </React.Fragment>
-                        );
+                        return <React.Fragment key={rowKey}>{rowContent}</React.Fragment>;
                       })}
-                      <NativeAdRow />
                       {homeGenresLoadedCount < Math.min(18, GENRE_MAP.length) && (
                         <div ref={homeBottomRef} className="py-2">
                           {isLoadingMoreHomeGenres && <MovieRowSkeleton title="Loading More..." count={6} />}
@@ -1496,9 +1486,6 @@ const App: React.FC = () => {
                     )}
                   </div>
 
-                  {/* Top Category Leaderboard Ad */}
-                  <BannerAd className="my-4" />
-
                   {/* Grid / Skeletons */}
                   {loading && (activeTab === 'movies' ? moviesList : activeTab === 'series' ? seriesList : animeList).length === 0 ? (
                     <MovieGridSkeleton count={18} />
@@ -1523,7 +1510,6 @@ const App: React.FC = () => {
                             />
                           ))}
                       </div>
-                      <NativeAdRow className="mt-8" />
                     </div>
                   )}
 
@@ -1706,11 +1692,11 @@ const App: React.FC = () => {
           {/* iOS Floating Telegram Community Action Button (Bottom Right) */}
           <FloatingTelegramButton />
 
-          {/* Quick Bookmark Notice Popup (Bottom Left) */}
-          <BookmarkNoticePopup />
+          {/* Compact Corner Telegram Community Card */}
+          {!activePlayerConfig && !isSportsPlayerActive && <TelegramJoinModal />}
 
-          {/* Telegram 24-Hour Popup Modal */}
-          <TelegramJoinModal />
+          {/* 5-Hour Ad-Free Smartlink Popup */}
+          {!activePlayerConfig && !isSportsPlayerActive && <AdFreeSmartlinkModal />}
 
 
           {/* Error Banner */}
@@ -1725,10 +1711,6 @@ const App: React.FC = () => {
               </button>
             </div>
           )}
-
-          {/* Global Adsterra Social Bar, Popunder & Sticky Bottom Banner */}
-          <MonetizationLayer isPlayerActive={Boolean(activePlayerConfig) || isSportsPlayerActive} />
-          {!activePlayerConfig && !isSportsPlayerActive && <StickyBottomAd />}
 
           {!exploreCategory && (
             <BottomNav 

@@ -2,11 +2,14 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
-  Cloud,
+  Server,
+  ChevronDown,
+  Check,
 } from 'lucide-react';
 import { ContentItem } from '../types';
 import { resolveTmdbId, fetchImdbId } from '../services/tmdbService';
 import { getEmbedUrl, normalizeServerNo, bindFullscreenLandscapeLock } from '../utils/playerUtils';
+import { CustomHlsPlayer } from './CustomHlsPlayer';
 
 interface VideoPlayerModalProps {
   item: ContentItem;
@@ -24,9 +27,9 @@ interface VideoPlayerModalProps {
 type ServerKey = '1' | '3' | '4';
 
 const SERVERS: { id: ServerKey; name: string; tag: string }[] = [
-  { id: '1', name: 'Server 1', tag: 'Vidly • Multi-Audio HD' },
-  { id: '3', name: 'Backup 1', tag: 'Play4U • Dual Audio' },
-  { id: '4', name: 'Backup 2', tag: 'Nxsha • Fast HD Mirror' },
+  { id: '1', name: 'Server 1', tag: 'MooFlix Custom • Ad-Free HD' },
+  { id: '3', name: 'Server 2', tag: 'Play4U • Dual Audio' },
+  { id: '4', name: 'Server 3', tag: 'Nxsha • Fast HD Mirror' },
 ];
 
 function extractInitialTmdb(item: ContentItem): string {
@@ -71,9 +74,32 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [isResolving, setIsResolving] = useState<boolean>(true);
   const [iframeKey, setIframeKey] = useState<number>(0);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [switchNotice, setSwitchNotice] = useState<string | null>(null);
+  const [isServerMenuOpen, setIsServerMenuOpen] = useState<boolean>(false);
 
   const [resolvedTmdbId, setResolvedTmdbId] = useState<string>(() => extractInitialTmdb(initialItem));
   const [resolvedImdbId, setResolvedImdbId] = useState<string>(() => extractInitialImdb(initialItem, initialImdbId));
+
+  const isMountedRef = useRef<boolean>(true);
+  const currentServerRef = useRef<ServerKey>(currentServer);
+  currentServerRef.current = currentServer;
+  const resolvedTmdbRef = useRef<string>(resolvedTmdbId);
+  resolvedTmdbRef.current = resolvedTmdbId;
+  const resolvedImdbRef = useRef<string>(resolvedImdbId);
+  resolvedImdbRef.current = resolvedImdbId;
+  const failedServersRef = useRef<Set<ServerKey>>(new Set());
+  const serverAvailabilityRef = useRef<Record<string, boolean | 'unknown'> | null>(null);
+  const resolvePromiseRef = useRef<Promise<void> | null>(null);
+  const failoverBusyRef = useRef<boolean>(false);
+  const switchNoticeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (switchNoticeTimerRef.current) window.clearTimeout(switchNoticeTimerRef.current);
+    };
+  }, []);
 
   // Track live synced S/E inside the iframe separately so in-player switches never reload the iframe
   const syncedPositionRef = useRef<{ season: number; episode: number }>({
@@ -113,11 +139,103 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     setEpisode(nextEpisode);
     syncedPositionRef.current = { season: nextSeason, episode: nextEpisode };
     lastProgressSyncRef.current = { time: 0, progress: -1, season: nextSeason, episode: nextEpisode };
+    failedServersRef.current.clear();
+    serverAvailabilityRef.current = null;
+    failoverBusyRef.current = false;
     setCurrentServer(nextServer);
     setServerError(null);
+    setSwitchNotice(null);
   }, [initialItem, initialImdbId, initialSeason, initialEpisode, initialServer]);
 
   const isTv = activeItem.type === 'tv' || activeItem.type === 'series';
+
+  const triggerSwitchNotice = useCallback((msg: string) => {
+    setSwitchNotice(msg);
+    if (switchNoticeTimerRef.current) window.clearTimeout(switchNoticeTimerRef.current);
+    switchNoticeTimerRef.current = window.setTimeout(() => {
+      if (isMountedRef.current) setSwitchNotice(null);
+    }, 3600);
+  }, []);
+
+  const failoverFromServer = useCallback(
+    async (failedServer: ServerKey, fallbackError?: string) => {
+      if (!isMountedRef.current || currentServerRef.current !== failedServer) return;
+      if (failoverBusyRef.current) return;
+      failoverBusyRef.current = true;
+
+      try {
+        failedServersRef.current.add(failedServer);
+        const tmdbVal = resolvedTmdbRef.current || (!String(activeItem.id).startsWith('tt') ? String(activeItem.id) : '');
+        let imdbVal = resolvedImdbRef.current || (String(activeItem.id).startsWith('tt') ? String(activeItem.id) : '');
+
+        if (failedServer === '1') {
+          if (!serverAvailabilityRef.current && resolvePromiseRef.current) {
+            try {
+              await Promise.race([
+                resolvePromiseRef.current,
+                new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+              ]);
+            } catch {}
+          }
+
+          imdbVal = resolvedImdbRef.current || imdbVal;
+          if ((!imdbVal || !imdbVal.startsWith('tt')) && tmdbVal && !failedServersRef.current.has('3')) {
+            try {
+              const lookup = await Promise.race([
+                fetchImdbId(tmdbVal, isTv ? 'series' : 'movie'),
+                new Promise<string | null>((resolve) => setTimeout(() => resolve(null), 1200)),
+              ]);
+              if (lookup && String(lookup).startsWith('tt')) {
+                imdbVal = String(lookup).trim();
+                if (isMountedRef.current) setResolvedImdbId(imdbVal);
+              }
+            } catch {}
+          }
+
+          if (!isMountedRef.current || currentServerRef.current !== '1') return;
+
+          const play4uBlocked = serverAvailabilityRef.current?.['3'] === false;
+          if (!play4uBlocked && imdbVal && imdbVal.startsWith('tt') && !failedServersRef.current.has('3')) {
+            setServerError(null);
+            setIsServerMenuOpen(false);
+            setCurrentServer('3');
+            setLoading(true);
+            setIframeKey((k) => k + 1);
+            triggerSwitchNotice('Server 1 unavailable — switched to Server 2');
+            return;
+          }
+
+          if (tmdbVal && !failedServersRef.current.has('4')) {
+            setServerError(null);
+            setIsServerMenuOpen(false);
+            setCurrentServer('4');
+            setLoading(true);
+            setIframeKey((k) => k + 1);
+            triggerSwitchNotice('Server 1 unavailable — switched to Server 3');
+            return;
+          }
+        } else if (failedServer === '3') {
+          if (tmdbVal && !failedServersRef.current.has('4')) {
+            setServerError(null);
+            setIsServerMenuOpen(false);
+            setCurrentServer('4');
+            setLoading(true);
+            setIframeKey((k) => k + 1);
+            triggerSwitchNotice('Server 2 unavailable — switched to Server 3');
+            return;
+          }
+        }
+
+        setLoading(false);
+        if (failedServer !== '1') {
+          setServerError(fallbackError || 'Unable to load stream. Please choose another server.');
+        }
+      } finally {
+        failoverBusyRef.current = false;
+      }
+    },
+    [activeItem.id, isTv, triggerSwitchNotice]
+  );
 
   // Mark player active state while video modal is open
   useEffect(() => {
@@ -158,6 +276,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           if (data.resolvedImdbId && data.resolvedImdbId !== resolvedImdbId) {
             setResolvedImdbId(String(data.resolvedImdbId));
           }
+          if (data.availability && typeof data.availability === 'object') {
+            serverAvailabilityRef.current = data.availability;
+          }
           setIsResolving(false);
           return;
         }
@@ -183,8 +304,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       if (isMounted) setIsResolving(false);
     }
 
-    if (!tmdbQuery || !imdbQuery) {
-      resolveStreamAndIds();
+    if (!tmdbQuery || !imdbQuery || !serverAvailabilityRef.current) {
+      const p = resolveStreamAndIds();
+      resolvePromiseRef.current = p;
     } else {
       setIsResolving(false);
     }
@@ -216,8 +338,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         if (!data || typeof data !== 'object') return;
 
         if (data.type === 'MOOFLIX_PLAYER_NOT_FOUND') {
-          setLoading(false);
-          setServerError('Stream unavailable on this server. You can manually select Backup 1 or Backup 2 below.');
+          failoverFromServer(currentServerRef.current, 'Stream unavailable on this server.');
           return;
         }
 
@@ -302,7 +423,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
     window.addEventListener('message', handlePostMessage);
     return () => window.removeEventListener('message', handlePostMessage);
-  }, [isTv, onEpisodeChange, onProgressUpdate]);
+  }, [isTv, onEpisodeChange, onProgressUpdate, failoverFromServer]);
 
   const handleClose = useCallback(() => {
     if (document.fullscreenElement) {
@@ -331,7 +452,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   }, [handleClose]);
 
   const handleSelectServer = (serverNo: ServerKey) => {
+    setIsServerMenuOpen(false);
     setServerError(null);
+    setSwitchNotice(null);
+    failedServersRef.current.clear();
+    failoverBusyRef.current = false;
     setSeason(syncedPositionRef.current.season);
     setEpisode(syncedPositionRef.current.episode);
     setCurrentServer(serverNo);
@@ -352,9 +477,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   useEffect(() => {
     if (!isResolving && !embedUrl) {
-      setLoading(false);
+      if (currentServer === '1' && !(resolvedTmdbId || activeItem.id)) {
+        failoverFromServer('1');
+      } else if (currentServer !== '1') {
+        failoverFromServer(currentServer, `${activeServerInfo.name} is unavailable for this title.`);
+      } else {
+        setLoading(false);
+      }
     }
-  }, [isResolving, embedUrl]);
+  }, [isResolving, embedUrl, currentServer, resolvedTmdbId, activeItem.id, activeServerInfo.name, failoverFromServer]);
 
   const modalContent = (
     <div
@@ -379,27 +510,81 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             top: 'max(10px, env(safe-area-inset-top, 10px))',
             left: 'max(10px, env(safe-area-inset-left, 10px))',
           }}
-          className="absolute z-40 w-9 h-9 sm:w-auto sm:px-3.5 sm:py-1.5 rounded-lg bg-black/65 hover:bg-white/20 active:scale-95 text-white border border-white/15 flex items-center justify-center gap-1.5 text-xs font-bold transition-all cursor-pointer backdrop-blur-md shrink-0 whitespace-nowrap"
+          className="absolute z-40 w-9 h-[38px] sm:h-[42px] sm:w-auto sm:px-3.5 rounded-lg bg-black/65 hover:bg-white/20 active:scale-95 text-white border border-white/20 flex items-center justify-center gap-1.5 text-xs font-bold transition-all cursor-pointer backdrop-blur-md shrink-0 whitespace-nowrap"
         >
           <ArrowLeft size={16} />
           <span className="hidden sm:inline">Back</span>
         </button>
 
-        {/* Server notice banner (only if current server reports unavailable) */}
-        {serverError && (
+        {/* Top-Right Server Selector when external iframe servers (Server 2 / Server 3) are active */}
+        {(isResolving || currentServer !== '1') && (
           <div
-            className="absolute left-1/2 -translate-x-1/2 z-40 bg-black/90 border border-red-500/50 text-white px-4 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold shadow-xl pointer-events-none whitespace-nowrap"
-            style={{ top: 'max(56px, calc(env(safe-area-inset-top, 8px) + 48px))' }}
+            className="absolute z-50"
+            style={{
+              top: 'max(10px, env(safe-area-inset-top, 10px))',
+              right: 'max(12px, env(safe-area-inset-right, 12px))',
+            }}
           >
-            {serverError}
+            <button
+              type="button"
+              onClick={() => setIsServerMenuOpen((prev) => !prev)}
+              aria-label="Select Server"
+              className="min-h-[38px] sm:min-h-[42px] px-2.5 sm:px-3.5 rounded-lg bg-black/75 hover:bg-white/20 border border-white/25 text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5 backdrop-blur-md transition cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <Server size={14} />
+              <span>{activeServerInfo.name}</span>
+              <ChevronDown size={14} className={`transition-transform ${isServerMenuOpen ? 'rotate-180' : ''}`} />
+            </button>
+
+            {isServerMenuOpen && (
+              <div className="absolute top-[calc(100%+8px)] right-0 w-60 max-w-[calc(100vw-24px)] rounded-xl bg-black/95 backdrop-blur-xl border border-white/20 p-1.5 shadow-2xl z-50">
+                <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-white/60 border-b border-white/10 mb-1">
+                  Servers
+                </div>
+                {SERVERS.map((srv) => {
+                  const isSelected = currentServer === srv.id;
+                  return (
+                    <button
+                      key={srv.id}
+                      type="button"
+                      data-server={srv.id}
+                      onClick={() => handleSelectServer(srv.id)}
+                      className={`w-full min-h-[40px] px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left transition cursor-pointer ${
+                        isSelected ? 'bg-white text-black font-semibold' : 'text-white hover:bg-white/15'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs sm:text-sm font-semibold truncate">{srv.name}</div>
+                        <div className={`text-[10px] truncate ${isSelected ? 'text-black/70' : 'text-white/55'}`}>
+                          {srv.tag}
+                        </div>
+                      </div>
+                      {isSelected && <Check size={14} className="shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Auto-switch info toast or error banner (only for external backup servers) */}
+        {(switchNotice || (serverError && currentServer !== '1')) && (
+          <div
+            className={`absolute left-1/2 -translate-x-1/2 z-40 bg-black/90 text-white px-4 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold shadow-xl pointer-events-none whitespace-nowrap max-w-[calc(100vw-24px)] truncate ${
+              serverError ? 'border border-red-500/50' : 'border border-white/25'
+            }`}
+            style={{ top: 'max(58px, calc(env(safe-area-inset-top, 10px) + 48px))' }}
+          >
+            {serverError || switchNotice}
           </div>
         )}
 
         {/* Video Viewport */}
         <div id="videoWrapper" className="absolute inset-0 w-full h-full z-10 bg-black flex items-center justify-center overflow-hidden">
-          {(loading || isResolving) && (
+          {(isResolving || (currentServer !== '1' && loading)) && (
             <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black gap-3 text-white pointer-events-none">
-              <div className="w-10 h-10 sm:w-12 sm:h-12 border-3 border-white/20 border-t-[#e50914] rounded-full animate-spin" />
+              <div className="w-10 h-10 sm:w-12 sm:h-12 border-3 border-white/20 border-t-white rounded-full animate-spin" />
               <div className="text-xs sm:text-sm font-semibold tracking-wide text-neutral-300">
                 {isResolving
                   ? `Connecting ${activeServerInfo.name}...`
@@ -408,7 +593,41 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             </div>
           )}
 
-          {!isResolving && embedUrl ? (
+          {!isResolving && currentServer === '1' && (resolvedTmdbId || activeItem.id) ? (
+            <CustomHlsPlayer
+              tmdbId={String(resolvedTmdbId || activeItem.id)}
+              title={activeItem.title}
+              mediaType={isTv ? 'tv' : 'movie'}
+              season={season}
+              episode={episode}
+              leftClearanceClass="pl-[54px] sm:pl-[96px]"
+              rightClearanceClass="pr-3 sm:pr-5"
+              serverOptions={SERVERS}
+              activeServerId={currentServer}
+              onServerSelect={(srvId) => handleSelectServer(srvId as ServerKey)}
+              onEpisodeSelect={(nextS, nextE) => {
+                failedServersRef.current.clear();
+                serverAvailabilityRef.current = null;
+                failoverBusyRef.current = false;
+                syncedPositionRef.current = { season: nextS, episode: nextE };
+                reportedFromPlayerRef.current = { season: nextS, episode: nextE };
+                setSeason(nextS);
+                setEpisode(nextE);
+                onEpisodeChange?.(nextS, nextE, 1);
+              }}
+              onProgressUpdate={(targetS, targetE, progress) => {
+                syncedPositionRef.current = { season: targetS, episode: targetE };
+                onProgressUpdate?.(targetS, targetE, progress);
+              }}
+              onStreamReady={() => {
+                setLoading(false);
+                setServerError(null);
+              }}
+              onStreamUnavailable={(msg) => {
+                failoverFromServer('1', msg);
+              }}
+            />
+          ) : !isResolving && embedUrl ? (
             <iframe
               ref={iframeRef}
               key={`stream-${activeItem.id}-${season}-${episode}-${currentServer}-${resolvedTmdbId}-${resolvedImdbId}-${iframeKey}`}
@@ -427,58 +646,26 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 : {})}
               onLoad={() => setLoading(false)}
               onError={() => {
-                setLoading(false);
-                setServerError(`Could not load ${activeServerInfo.name}. Select another server below if needed.`);
+                failoverFromServer(
+                  currentServer,
+                  `Could not load ${activeServerInfo.name}. Select another server in the top-right.`
+                );
               }}
               allowFullScreen
               scrolling="no"
               referrerPolicy="no-referrer-when-downgrade"
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture; web-share"
             />
-          ) : !isResolving && !embedUrl ? (
+          ) : !isResolving ? (
             <div className="flex flex-col items-center justify-center h-full text-neutral-300 gap-2 p-6 text-center">
               <p className="text-sm sm:text-base font-bold text-white">
                 {activeServerInfo.name} is unavailable for this title.
               </p>
               <p className="text-xs text-neutral-400">
-                Please select another server below manually.
+                Please select another server from the top-right corner.
               </p>
             </div>
           ) : null}
-        </div>
-      </div>
-
-      {/* Bottom Server Bar */}
-      <div
-        className="shrink-0 w-full bg-[#050507] border-t border-white/10 z-50"
-        style={{
-          paddingBottom: 'max(4px, env(safe-area-inset-bottom, 4px))',
-        }}
-      >
-        <div className="w-full max-w-5xl mx-auto px-2 sm:px-6 grid grid-cols-3 gap-1.5 sm:gap-4">
-          {SERVERS.map((srv) => {
-            const isSelected = currentServer === srv.id;
-            return (
-              <button
-                key={srv.id}
-                type="button"
-                data-server={srv.id}
-                onClick={() => handleSelectServer(srv.id)}
-                title={srv.tag}
-                className={`relative min-h-[44px] sm:min-h-[50px] px-1.5 sm:px-4 flex items-center justify-center gap-1 sm:gap-2 text-[11px] sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap border-b-2 touch-manipulation ${
-                  isSelected
-                    ? 'text-white border-[#e50914] bg-white/[0.04]'
-                    : 'text-neutral-300 border-white/15 hover:text-white hover:border-white/35'
-                }`}
-              >
-                <Cloud
-                  size={14}
-                  className={`shrink-0 ${isSelected ? 'text-white fill-white' : 'text-neutral-300 fill-neutral-300'}`}
-                />
-                <span className="truncate">{srv.name}</span>
-              </button>
-            );
-          })}
         </div>
       </div>
     </div>

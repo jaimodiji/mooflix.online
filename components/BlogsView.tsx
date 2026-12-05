@@ -15,7 +15,6 @@ import {
 } from 'lucide-react';
 import { BLOG_POSTS, BlogPost } from '../services/blogData';
 import { ContentItem } from '../types';
-import { BannerAd, NativeRectangleAd, NativeAdRow } from './AdBanners';
 
 interface BlogsViewProps {
   initialSlug?: string | null;
@@ -287,9 +286,6 @@ export const BlogsView: React.FC<BlogsViewProps> = ({
             />
           </div>
 
-          <BannerAd className="mb-8" />
-
-
           {/* Article Formatted Content with Rich Markdown & Internal Links */}
           <div className="prose prose-invert max-w-none text-neutral-300 text-sm sm:text-base leading-relaxed space-y-4">
             {activePost.content.split('\n\n').map((paragraph, index) => {
@@ -419,33 +415,16 @@ export const BlogsView: React.FC<BlogsViewProps> = ({
                 );
               }
 
-              const allParagraphs = activePost.content.split('\n\n');
-              const totalP = allParagraphs.length;
-              const ad1 = Math.max(2, Math.floor(totalP * 0.28));
-              const ad2 = Math.max(ad1 + 3, Math.floor(totalP * 0.62));
-
               return (
-                <React.Fragment key={index}>
-                  <p className="text-neutral-300 leading-relaxed">
-                    {renderFormattedText(trimmed, (slug) => {
-                      const match = BLOG_POSTS.find(p => p.slug === slug || p.slug === slug.replace('/blog/', ''));
-                      if (match) {
-                        setActivePost(match);
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }
-                    })}
-                  </p>
-                  {index === ad1 && (
-                    <div className="my-6">
-                      <NativeRectangleAd dualOnDesktop />
-                    </div>
-                  )}
-                  {index === ad2 && (
-                    <div className="my-6">
-                      <NativeAdRow />
-                    </div>
-                  )}
-                </React.Fragment>
+                <p key={index} className="text-neutral-300 leading-relaxed">
+                  {renderFormattedText(trimmed, (slug) => {
+                    const match = BLOG_POSTS.find(p => p.slug === slug || p.slug === slug.replace('/blog/', ''));
+                    if (match) {
+                      setActivePost(match);
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }
+                  })}
+                </p>
               );
             })}
           </div>
@@ -638,17 +617,9 @@ export const BlogsView: React.FC<BlogsViewProps> = ({
                     </div>
                   </div>
                 </article>
-
-                {(postIdx + 1) % 6 === 0 && (
-                  <div className="col-span-1 md:col-span-2 lg:col-span-3 my-2">
-                    <NativeAdRow />
-                  </div>
-                )}
               </React.Fragment>
             ))}
           </div>
-
-          <BannerAd className="mt-6" />
         </div>
       )}
     </div>

@@ -2,7 +2,6 @@ import React from 'react';
 import { ContentItem } from '../types';
 import { X, Download, ArrowRight, Zap, ShieldCheck } from 'lucide-react';
 import { getDownloadUrl } from '../utils/playerUtils';
-import { NativeRectangleAd } from './AdBanners';
 
 interface DownloadSelectorModalProps {
   item: ContentItem;
@@ -94,11 +93,6 @@ const DownloadSelectorModal: React.FC<DownloadSelectorModalProps> = ({
               <ArrowRight size={14} />
             </div>
           </button>
-        </div>
-
-        {/* High-Conversion 300x250 Adsterra Placement inside Download Modal */}
-        <div className="mt-4">
-          <NativeRectangleAd />
         </div>
 
         <div className="mt-4 pt-3 border-t border-white/[0.08] flex items-center justify-center gap-2 text-emerald-400 text-xs font-semibold">

@@ -14,33 +14,33 @@ export const CUSTOM_PLAYER_SERVERS: CustomPlayerServerConfig[] = [
     id: '1',
     name: 'Server 1',
     tag: 'Server 1',
-    desc: 'Vidly HD • Multi-Audio • Primary',
+    desc: 'MooFlix Custom HLS • Ad-Free HD',
   },
   {
     id: '3',
-    name: 'Backup 1',
-    tag: 'Backup 1',
+    name: 'Server 2',
+    tag: 'Server 2',
     desc: 'Play4U Dual Audio HD • Mirror 1',
   },
   {
     id: '4',
-    name: 'Backup 2',
-    tag: 'Backup 2',
+    name: 'Server 3',
+    tag: 'Server 3',
     desc: 'Nxsha HD • Mirror 2',
   },
 ];
 
 export const normalizeServerNo = (provider?: ServerProvider | string | number): '1' | '3' | '4' => {
   const p = String(provider || '1').toLowerCase().trim();
-  if (p === '3' || p === 's3' || p === 'server 3' || p === 'backup 1' || p === 'backup1' || p === 'rahulji' || p === 'rahul ji' || p === 'playdrive' || p === 'play4u') return '3';
-  if (p === '4' || p === 's4' || p === 'server 4' || p === 'backup 2' || p === 'backup2' || p === 'aap' || p === 'nxsha') return '4';
+  if (p === '2' || p === 's2' || p === 'server 2' || p === '3' || p === 'backup 1' || p === 'backup1' || p === 'rahulji' || p === 'rahul ji' || p === 'playdrive' || p === 'play4u') return '3';
+  if (p === '4' || p === 's3' || p === 's4' || p === 'server 3' || p === 'server 4' || p === 'backup 2' || p === 'backup2' || p === 'aap' || p === 'nxsha') return '4';
   return '1';
 };
 
 export const getServerDisplayName = (provider?: ServerProvider | string | number): string => {
   const num = normalizeServerNo(provider);
-  if (num === '3') return 'Backup 1';
-  if (num === '4') return 'Backup 2';
+  if (num === '3') return 'Server 2';
+  if (num === '4') return 'Server 3';
   return 'Server 1';
 };
 
@@ -53,9 +53,7 @@ export const padEpisode = (n: number | string): string => String(Math.max(1, Num
 /**
  * Universal Cinema Player URLs:
  *
- * Server 1 (Vidly Direct Multi-Audio Player):
- *   Movie:  https://vidly.pro/movie/${tmdb}
- *   TV:     https://vidly.pro/tv/${tmdb}/${season}/${episode}
+ * Server 1: Native MooFlix Custom HLS Player (resolved via /api/custom-player/stream)
  *
  * Server 3 (Play4U Direct IMDb Stream):
  *   Movie:  https://play4u.org/${imdb}
@@ -75,6 +73,10 @@ export const getEmbedUrl = (
   if (!item) return '';
 
   const serverNo = normalizeServerNo(provider);
+  if (serverNo === '1') {
+    return '';
+  }
+
   const isTv = item.type === 'tv' || item.type === 'series';
 
   const rawTmdb =
@@ -97,9 +99,6 @@ export const getEmbedUrl = (
 
   if (isTv) {
     switch (serverNo) {
-      case '1':
-        if (!tmdb) return '';
-        return `https://vidly.pro/tv/${encodeURIComponent(tmdb)}/${safeSeason}/${safeEpisode}`;
       case '3':
         if (!imdb) return '';
         return `https://play4u.org/series/${encodeURIComponent(imdb)}/s-${padEpisode(safeSeason)}/ep-${padEpisode(safeEpisode)}`;
@@ -107,14 +106,10 @@ export const getEmbedUrl = (
         if (!tmdb) return '';
         return `https://nxsha.space/embed/tv/${encodeURIComponent(tmdb)}/${safeSeason}/${safeEpisode}?disable_dl_button=true&disable_app_ad=true&disable_app_ads=true&disable_ad=true&disable_ads=true&ads=0&no_ads=1&color=netflix&autoplay=true`;
       default:
-        if (!tmdb) return '';
-        return `https://vidly.pro/tv/${encodeURIComponent(tmdb)}/${safeSeason}/${safeEpisode}`;
+        return '';
     }
   } else {
     switch (serverNo) {
-      case '1':
-        if (!tmdb) return '';
-        return `https://vidly.pro/movie/${encodeURIComponent(tmdb)}`;
       case '3':
         if (!imdb) return '';
         return `https://play4u.org/${encodeURIComponent(imdb)}`;
@@ -122,8 +117,7 @@ export const getEmbedUrl = (
         if (!tmdb) return '';
         return `https://nxsha.space/embed/movie/${encodeURIComponent(tmdb)}?disable_dl_button=true&disable_app_ad=true&disable_app_ads=true&disable_ad=true&disable_ads=true&ads=0&no_ads=1&color=netflix&autoplay=true`;
       default:
-        if (!tmdb) return '';
-        return `https://vidly.pro/movie/${encodeURIComponent(tmdb)}`;
+        return '';
     }
   }
 };
