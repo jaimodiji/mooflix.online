@@ -13,21 +13,45 @@ import type { StaticPageType } from './components/StaticPagesModal';
 import FloatingTelegramButton from './components/FloatingTelegramButton';
 import TelegramJoinModal from './components/TelegramJoinModal';
 import AdFreeSmartlinkModal from './components/AdFreeSmartlinkModal';
-import { MovieRowSkeleton, MovieGridSkeleton, HeroSkeleton } from './components/Skeletons';
+import { MovieRowSkeleton, MovieGridSkeleton, HeroSkeleton, DetailsModalSkeleton } from './components/Skeletons';
+import ErrorBoundary from './components/ErrorBoundary';
+import MovieDetailsModal from './components/MovieDetailsModal';
+import SeriesDetailsModal from './components/SeriesDetailsModal';
 
-// Lazy-loaded components for ultra-fast, lightweight initial loading
-const MovieDetailsModal = React.lazy(() => import('./components/MovieDetailsModal'));
-const SeriesDetailsModal = React.lazy(() => import('./components/SeriesDetailsModal'));
-const DownloadSelectorModal = React.lazy(() => import('./components/DownloadSelectorModal'));
-const InAppDownloadModal = React.lazy(() => import('./components/InAppDownloadModal'));
-const VideoPlayerModal = React.lazy(() => import('./components/VideoPlayerModal'));
-const SearchModal = React.lazy(() => import('./components/SearchModal'));
-const ExploreCategoryView = React.lazy(() => import('./components/ExploreCategoryView'));
-const WatchlistView = React.lazy(() => import('./components/WatchlistView'));
-const StaticPagesModal = React.lazy(() => import('./components/StaticPagesModal'));
-const BlogsView = React.lazy(() => import('./components/BlogsView'));
-const SportsView = React.lazy(() => import('./components/SportsView'));
-const EmbedPlayerView = React.lazy(() => import('./components/EmbedPlayerView'));
+// Retry wrapper for lazy routes/modals so stale deploy chunks auto-recover instead of black-screening
+const lazyWithRetry = <T extends React.ComponentType<any>>(
+  importer: () => Promise<{ default: T }>
+): React.LazyExoticComponent<T> =>
+  React.lazy(async () => {
+    try {
+      return await importer();
+    } catch (firstError) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      try {
+        return await importer();
+      } catch (secondError) {
+        try {
+          const lastReload = Number(sessionStorage.getItem('mooflix_preload_reload_ts') || '0');
+          if (Date.now() - lastReload > 20000) {
+            sessionStorage.setItem('mooflix_preload_reload_ts', String(Date.now()));
+            window.location.reload();
+          }
+        } catch {}
+        throw secondError || firstError;
+      }
+    }
+  });
+
+const DownloadSelectorModal = lazyWithRetry(() => import('./components/DownloadSelectorModal'));
+const InAppDownloadModal = lazyWithRetry(() => import('./components/InAppDownloadModal'));
+const VideoPlayerModal = lazyWithRetry(() => import('./components/VideoPlayerModal'));
+const SearchModal = lazyWithRetry(() => import('./components/SearchModal'));
+const ExploreCategoryView = lazyWithRetry(() => import('./components/ExploreCategoryView'));
+const WatchlistView = lazyWithRetry(() => import('./components/WatchlistView'));
+const StaticPagesModal = lazyWithRetry(() => import('./components/StaticPagesModal'));
+const BlogsView = lazyWithRetry(() => import('./components/BlogsView'));
+const SportsView = lazyWithRetry(() => import('./components/SportsView'));
+const EmbedPlayerView = lazyWithRetry(() => import('./components/EmbedPlayerView'));
 import { 
   fetchTrending, 
   fetchTop10Movies, 
@@ -45,7 +69,7 @@ import {
 } from './services/tmdbService';
 import { resolveTmdbId } from './services/tmdbService';
 import { ContentItem, PlayConfig, ServerProvider, ContinueWatchingItem } from './types';
-import { getEmbedUrl, getDownloadUrl, getServerSlug, getServerDisplayName } from './utils/playerUtils';
+import { getEmbedUrl, getDownloadUrl, getServerSlug, getServerDisplayName, getPreferredServer } from './utils/playerUtils';
 import { GENRE_MAP } from './constants';
 import { Film, Tv, Sparkles, Filter, Search, RotateCcw, Trophy, Radio, Flame } from 'lucide-react';
 
@@ -180,6 +204,8 @@ const App: React.FC = () => {
   const [animePage, setAnimePage] = useState(() => Number(sessionStorage.getItem('moflix_cache_anime_page') || '1'));
 
   const [selectedItem, setSelectedItem] = useState<ContentItem | null>(null);
+  const [isResolvingDirectLink, setIsResolvingDirectLink] = useState(false);
+  const [directLinkNotFound, setDirectLinkNotFound] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [activePlayerConfig, setActivePlayerConfig] = useState<PlayConfig | null>(null);
   const [isSportsPlayerActive, setIsSportsPlayerActive] = useState(false);
@@ -306,31 +332,44 @@ const App: React.FC = () => {
       return;
     }
 
-    // 1. Direct Movie or Series Detailed Page Link (e.g. /series/87108, /movie/533535, /tv/87108)
+    // 1. Direct Movie or Series Detailed Page Link (e.g. /series/87108, /movie/533535, /movie/fight-club-550, /tv/87108)
     const isDirectLink = (firstSegment === 'movie' || firstSegment === 'movies' || firstSegment === 'series' || firstSegment === 'tv' || firstSegment === 'shows' || firstSegment === 'show') && Boolean(segments[1]);
 
     if (isDirectLink) {
       const type = (firstSegment === 'series' || firstSegment === 'tv' || firstSegment === 'shows' || firstSegment === 'show') ? 'series' : 'movie';
       const rawTarget = segments[1].split('?')[0];
-      const id = rawTarget.startsWith('tt')
-        ? (rawTarget.match(/^tt\d+/)?.[0] || rawTarget)
-        : (rawTarget.match(/^\d+/)?.[0] || rawTarget.split('-')[0]);
+      const id = /^tt\d+/i.test(rawTarget)
+        ? (rawTarget.match(/^tt\d+/i)?.[0] || rawTarget)
+        : (rawTarget.match(/^\d+/)?.[0] || rawTarget.match(/(?:^|-)(\d+)$/)?.[1] || rawTarget.split('-')[0]);
 
       setActiveTab(type === 'series' ? 'series' : 'movies');
+      setIsResolvingDirectLink(true);
+      setDirectLinkNotFound(false);
+
       fetchContentItemById(id, type).then((item) => {
         if (item) {
-          setSelectedItem(item);
+          const isSeriesResolved = item.type === 'series' || item.type === 'tv';
+          const normalizedItem: ContentItem = {
+            ...item,
+            type: isSeriesResolved ? 'series' : 'movie',
+          };
+          setSelectedItem(normalizedItem);
+          setDirectLinkNotFound(false);
           window.history.replaceState({
             root: 'moflix_app',
             overlay: 'details',
-            item,
-            tab: type === 'series' ? 'series' : 'movies',
-          }, '', `/${item.type === 'series' ? 'series' : 'movie'}/${item.id}`);
+            item: normalizedItem,
+            tab: isSeriesResolved ? 'series' : 'movies',
+          }, '', `/${isSeriesResolved ? 'series' : 'movie'}/${normalizedItem.id}`);
         } else {
           console.warn(`Could not resolve content item for ${type} id: ${id}`);
+          setDirectLinkNotFound(true);
         }
       }).catch(err => {
         console.error('Failed to load item from direct link:', err);
+        setDirectLinkNotFound(true);
+      }).finally(() => {
+        setIsResolvingDirectLink(false);
       });
     } else if (firstSegment === 'search') {
       setIsSearchOpen(true);
@@ -489,6 +528,8 @@ const App: React.FC = () => {
         setShowDownloadSelector(false);
         setPendingDownloadConfig(null);
         setSelectedItem(null);
+        setIsResolvingDirectLink(false);
+        setDirectLinkNotFound(false);
         setIsSearchOpen(false);
         setExploreCategory(null);
         setActiveTab('home');
@@ -506,6 +547,8 @@ const App: React.FC = () => {
         setShowDownloadSelector(false);
         setPendingDownloadConfig(null);
         setSelectedItem(null);
+        setIsResolvingDirectLink(false);
+        setDirectLinkNotFound(false);
         setIsSearchOpen(false);
         setExploreCategory(null);
         setActiveTab('home');
@@ -520,6 +563,8 @@ const App: React.FC = () => {
         setShowDownloadSelector(false);
         setPendingDownloadConfig(null);
         setSelectedItem(null);
+        setIsResolvingDirectLink(false);
+        setDirectLinkNotFound(false);
         setIsSearchOpen(false);
         setExploreCategory(null);
         setActiveTab(state.tab);
@@ -919,6 +964,8 @@ const App: React.FC = () => {
 
     // Dismiss any active overlays and reset genre filters
     setSelectedItem(null);
+    setIsResolvingDirectLink(false);
+    setDirectLinkNotFound(false);
     setActivePlayerConfig(null);
     setIsSearchOpen(false);
     setExploreCategory(null);
@@ -950,23 +997,30 @@ const App: React.FC = () => {
   };
 
   const handleItemClick = (item: ContentItem) => {
-    const mediaType = item.type === 'series' ? 'series' : 'movie';
+    const isSeries = item.type === 'series' || item.type === 'tv';
+    const mediaType = isSeries ? 'series' : 'movie';
+    const normalizedItem: ContentItem = {
+      ...item,
+      type: mediaType,
+    };
+    setIsResolvingDirectLink(false);
+    setDirectLinkNotFound(false);
     window.history.pushState({
       root: 'moflix_app',
       overlay: 'details',
-      item,
+      item: normalizedItem,
       category: exploreCategory,
       tab: activeTab,
       fromSearch: isSearchOpen,
-    }, '', `/${mediaType}/${item.id}`);
-    setSelectedItem(item);
+    }, '', `/${mediaType}/${normalizedItem.id}`);
+    setSelectedItem(normalizedItem);
   };
 
   const startPlaybackNow = async (
     target: any,
     season = 1,
     episode = 1,
-    chosenProvider: ServerProvider = '1',
+    chosenProvider: ServerProvider = getPreferredServer(),
     initialImdbId?: string | null
   ) => {
     let item: ContentItem;
@@ -1062,8 +1116,8 @@ const App: React.FC = () => {
       item = target;
     }
 
-    // Open player popup modal directly on click (no drop-down or server selection modal)
-    startPlaybackNow(item, targetSeason, targetEpisode, targetProvider || '1', imdbId);
+    // Open player popup modal directly on click using saved server preference
+    startPlaybackNow(item, targetSeason, targetEpisode, targetProvider || getPreferredServer(), imdbId);
   };
 
   const handlePlayerChosen = (provider: ServerProvider) => {
@@ -1318,13 +1372,21 @@ const App: React.FC = () => {
           <main className={`relative ${activeTab === 'home' ? '' : 'pt-16 sm:pt-20'}`}>
             {/* Explore Category View Modal */}
             {exploreCategory && (
-              <React.Suspense fallback={null}>
-                <ExploreCategoryView 
-                  category={exploreCategory}
-                  onClose={() => safeGoBack(() => setExploreCategory(null))}
-                  onItemClick={handleItemClick}
-                />
-              </React.Suspense>
+              <ErrorBoundary isModal fallbackTitle="Failed to load category" onReset={() => setExploreCategory(null)}>
+                <React.Suspense
+                  fallback={
+                    <div className="fixed inset-0 z-[260] bg-black/85 flex items-center justify-center">
+                      <div className="w-8 h-8 border-2 border-red-600 border-t-transparent rounded-full animate-spin" />
+                    </div>
+                  }
+                >
+                  <ExploreCategoryView 
+                    category={exploreCategory}
+                    onClose={() => safeGoBack(() => setExploreCategory(null))}
+                    onItemClick={handleItemClick}
+                  />
+                </React.Suspense>
+              </ErrorBoundary>
             )}
 
             <div>
@@ -1561,37 +1623,57 @@ const App: React.FC = () => {
           />
 
 
-          {/* Modals & Overlays wrapped in React.Suspense */}
-          <React.Suspense fallback={null}>
-            {/* SEO Trust and Legal Pages Modal */}
-            {activeStaticPage && (
-              <StaticPagesModal
-                page={activeStaticPage}
-                onClose={() => safeGoBack(() => {
-                  setActiveStaticPage(null);
-                  window.history.replaceState({ root: 'moflix_app', tab: activeTab, isHome: activeTab === 'home' }, '', activeTab === 'home' ? '/' : `/${activeTab}`);
-                })}
-                onNavigatePage={(p) => {
-                  window.history.replaceState({ root: 'moflix_app', overlay: 'static_page', page: p, tab: activeTab }, '', `/${p}`);
-                  setActiveStaticPage(p);
-                }}
-              />
-            )}
+          {/* Direct-link Loading Skeleton before TMDB item resolves */}
+          {!selectedItem && isResolvingDirectLink && (
+            <div className="fixed inset-0 z-[300] bg-black/85 backdrop-blur-md flex items-center justify-center p-0 md:p-6 overflow-hidden">
+              <div className="relative w-full h-full md:h-auto md:max-h-[90vh] max-w-4xl bg-[#0f0f0f] border border-white/[0.08] shadow-2xl overflow-y-auto rounded-none md:rounded-2xl no-scrollbar">
+                <DetailsModalSkeleton />
+              </div>
+            </div>
+          )}
 
-            {/* Details Modals */}
-            {selectedItem && (
-              selectedItem.type === 'movie' ? (
-                <MovieDetailsModal 
-                  item={selectedItem} 
-                  onModalClose={() => safeGoBack(() => {
-                    setSelectedItem(null);
-                    window.history.replaceState({ root: 'moflix_app', tab: activeTab, isHome: activeTab === 'home' }, '', activeTab === 'home' ? '/' : `/${activeTab}`);
-                  })} 
-                  onItemSelect={handleItemClick} 
-                  onPlay={handleWatch}
-                  onDownload={handleDownload} 
-                />
-              ) : (
+          {/* Direct-link Recoverable Fallback if TMDB item could not be resolved */}
+          {!selectedItem && !isResolvingDirectLink && directLinkNotFound && (
+            <div className="fixed inset-0 z-[300] bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+              <div className="w-full max-w-md rounded-2xl bg-[#121218] border border-white/15 p-6 text-center shadow-2xl space-y-4">
+                <h2 className="text-lg font-bold text-white">Title details unavailable</h2>
+                <p className="text-xs sm:text-sm text-neutral-400">
+                  We could not load this title right now. You can retry or return to browsing.
+                </p>
+                <div className="flex items-center justify-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDirectLinkNotFound(false);
+                      window.history.replaceState({ root: 'moflix_app', tab: activeTab, isHome: activeTab === 'home' }, '', activeTab === 'home' ? '/' : `/${activeTab}`);
+                    }}
+                    className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs sm:text-sm font-semibold cursor-pointer"
+                  >
+                    Browse Titles
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="px-4 py-2 rounded-full bg-[#e50914] hover:bg-[#f40612] text-white text-xs sm:text-sm font-bold cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Details Modals (Eagerly bundled + guarded by ErrorBoundary to prevent blank/black screens) */}
+          {selectedItem && (
+            <ErrorBoundary
+              isModal
+              fallbackTitle="Failed to display title details"
+              onReset={() => {
+                setSelectedItem(null);
+                window.history.replaceState({ root: 'moflix_app', tab: activeTab, isHome: activeTab === 'home' }, '', activeTab === 'home' ? '/' : `/${activeTab}`);
+              }}
+            >
+              {(selectedItem.type === 'series' || selectedItem.type === 'tv') ? (
                 <SeriesDetailsModal 
                   item={selectedItem} 
                   onModalClose={() => safeGoBack(() => {
@@ -1602,91 +1684,139 @@ const App: React.FC = () => {
                   onPlay={handleWatch}
                   onDownload={handleDownload} 
                 />
-              )
-            )}
+              ) : (
+                <MovieDetailsModal 
+                  item={selectedItem} 
+                  onModalClose={() => safeGoBack(() => {
+                    setSelectedItem(null);
+                    window.history.replaceState({ root: 'moflix_app', tab: activeTab, isHome: activeTab === 'home' }, '', activeTab === 'home' ? '/' : `/${activeTab}`);
+                  })} 
+                  onItemSelect={handleItemClick} 
+                  onPlay={handleWatch}
+                  onDownload={handleDownload} 
+                />
+              )}
+            </ErrorBoundary>
+          )}
 
+          {/* Lazy Modals & Overlays wrapped in ErrorBoundary + visible Suspense fallback */}
+          <ErrorBoundary
+            isModal
+            fallbackTitle="Something went wrong opening this window"
+            onReset={() => {
+              setActiveStaticPage(null);
+              setActivePlayerConfig(null);
+              setShowDownloadSelector(false);
+              setPendingDownloadConfig(null);
+              setActiveInAppDownload(null);
+              setIsSearchOpen(false);
+            }}
+          >
+            <React.Suspense
+              fallback={
+                (activeStaticPage || activePlayerConfig || showDownloadSelector || activeInAppDownload || isSearchOpen) ? (
+                  <div className="fixed inset-0 z-[320] bg-black/80 backdrop-blur-sm flex items-center justify-center">
+                    <div className="w-9 h-9 border-2 border-red-600 border-t-transparent rounded-full animate-spin" />
+                  </div>
+                ) : null
+              }
+            >
+              {/* SEO Trust and Legal Pages Modal */}
+              {activeStaticPage && (
+                <StaticPagesModal
+                  page={activeStaticPage}
+                  onClose={() => safeGoBack(() => {
+                    setActiveStaticPage(null);
+                    window.history.replaceState({ root: 'moflix_app', tab: activeTab, isHome: activeTab === 'home' }, '', activeTab === 'home' ? '/' : `/${activeTab}`);
+                  })}
+                  onNavigatePage={(p) => {
+                    window.history.replaceState({ root: 'moflix_app', overlay: 'static_page', page: p, tab: activeTab }, '', `/${p}`);
+                    setActiveStaticPage(p);
+                  }}
+                />
+              )}
 
-
-            {/* Dedicated In-App Video Player Modal */}
-            {activePlayerConfig && (
-              <VideoPlayerModal
-                item={activePlayerConfig.item}
-                initialServer={activePlayerConfig.provider || '1'}
-                initialSeason={activePlayerConfig.season || 1}
-                initialEpisode={activePlayerConfig.episode || 1}
-                initialImdbId={activePlayerConfig.imdbId}
-                onClose={() => safeGoBack(() => {
-                  setActivePlayerConfig(null);
-                  if (selectedItem) {
-                    window.history.replaceState({
-                      root: 'moflix_app',
-                      overlay: 'details',
-                      item: selectedItem,
-                      tab: activeTab,
-                    }, '', `/${selectedItem.type === 'series' ? 'series' : 'movie'}/${selectedItem.id}`);
-                  } else {
-                    window.history.replaceState({
-                      root: 'moflix_app',
-                      tab: activeTab,
-                      isHome: activeTab === 'home'
-                    }, '', activeTab === 'home' ? '/' : `/${activeTab}`);
+              {/* Dedicated In-App Video Player Modal */}
+              {activePlayerConfig && (
+                <VideoPlayerModal
+                  item={activePlayerConfig.item}
+                  initialServer={activePlayerConfig.provider || '1'}
+                  initialSeason={activePlayerConfig.season || 1}
+                  initialEpisode={activePlayerConfig.episode || 1}
+                  initialImdbId={activePlayerConfig.imdbId}
+                  onClose={() => safeGoBack(() => {
+                    setActivePlayerConfig(null);
+                    if (selectedItem) {
+                      window.history.replaceState({
+                        root: 'moflix_app',
+                        overlay: 'details',
+                        item: selectedItem,
+                        tab: activeTab,
+                      }, '', `/${(selectedItem.type === 'series' || selectedItem.type === 'tv') ? 'series' : 'movie'}/${selectedItem.id}`);
+                    } else {
+                      window.history.replaceState({
+                        root: 'moflix_app',
+                        tab: activeTab,
+                        isHome: activeTab === 'home'
+                      }, '', activeTab === 'home' ? '/' : `/${activeTab}`);
+                    }
+                  })}
+                  onItemClick={(item) => handleItemClick(item)}
+                  onDownload={handleDownload}
+                  onEpisodeChange={(newSeason, newEpisode, progress) =>
+                    handlePlayerEpisodeChange(activePlayerConfig.item, newSeason, newEpisode, progress)
                   }
-                })}
-                onItemClick={(item) => handleItemClick(item)}
-                onDownload={handleDownload}
-                onEpisodeChange={(newSeason, newEpisode, progress) =>
-                  handlePlayerEpisodeChange(activePlayerConfig.item, newSeason, newEpisode, progress)
-                }
-                onProgressUpdate={(targetSeason, targetEpisode, progress) =>
-                  handlePlayerProgressUpdate(activePlayerConfig.item, targetSeason, targetEpisode, progress)
-                }
-              />
-            )}
+                  onProgressUpdate={(targetSeason, targetEpisode, progress) =>
+                    handlePlayerProgressUpdate(activePlayerConfig.item, targetSeason, targetEpisode, progress)
+                  }
+                />
+              )}
 
-            {/* Download Selector Modal (Rendered on top of Player & Modals) */}
-            {showDownloadSelector && pendingDownloadConfig && (
-              <DownloadSelectorModal
-                item={pendingDownloadConfig.item}
-                season={pendingDownloadConfig.season}
-                episode={pendingDownloadConfig.episode}
-                imdbId={pendingDownloadConfig.imdbId}
-                onOpenInAppDownload={handleOpenInAppDownload}
-                onClose={() => safeGoBack(() => {
-                  setShowDownloadSelector(false);
-                  setPendingDownloadConfig(null);
-                })}
-              />
-            )}
+              {/* Download Selector Modal (Rendered on top of Player & Modals) */}
+              {showDownloadSelector && pendingDownloadConfig && (
+                <DownloadSelectorModal
+                  item={pendingDownloadConfig.item}
+                  season={pendingDownloadConfig.season}
+                  episode={pendingDownloadConfig.episode}
+                  imdbId={pendingDownloadConfig.imdbId}
+                  onOpenInAppDownload={handleOpenInAppDownload}
+                  onClose={() => safeGoBack(() => {
+                    setShowDownloadSelector(false);
+                    setPendingDownloadConfig(null);
+                  })}
+                />
+              )}
 
-            {/* In-App Download Window Popup Modal (Renders in-app instead of external tab) */}
-            {activeInAppDownload && (
-              <InAppDownloadModal
-                url={activeInAppDownload.url}
-                serverName={activeInAppDownload.serverName}
-                item={activeInAppDownload.item}
-                season={activeInAppDownload.season}
-                episode={activeInAppDownload.episode}
-                onClose={() => safeGoBack(() => setActiveInAppDownload(null))}
-              />
-            )}
+              {/* In-App Download Window Popup Modal (Renders in-app instead of external tab) */}
+              {activeInAppDownload && (
+                <InAppDownloadModal
+                  url={activeInAppDownload.url}
+                  serverName={activeInAppDownload.serverName}
+                  item={activeInAppDownload.item}
+                  season={activeInAppDownload.season}
+                  episode={activeInAppDownload.episode}
+                  onClose={() => safeGoBack(() => setActiveInAppDownload(null))}
+                />
+              )}
 
-            {/* Dedicated Search Modal */}
-            {isSearchOpen && (
-              <SearchModal
-                isOpen={isSearchOpen}
-                onClose={() => safeGoBack(() => {
-                  setIsSearchOpen(false);
-                  window.history.replaceState(
-                    { root: 'moflix_app', tab: activeTab, isHome: activeTab === 'home' },
-                    '',
-                    activeTab === 'home' ? '/' : `/${activeTab}`
-                  );
-                })}
-                onItemClick={handleItemClick}
-              />
-            )}
+              {/* Dedicated Search Modal */}
+              {isSearchOpen && (
+                <SearchModal
+                  isOpen={isSearchOpen}
+                  onClose={() => safeGoBack(() => {
+                    setIsSearchOpen(false);
+                    window.history.replaceState(
+                      { root: 'moflix_app', tab: activeTab, isHome: activeTab === 'home' },
+                      '',
+                      activeTab === 'home' ? '/' : `/${activeTab}`
+                    );
+                  })}
+                  onItemClick={handleItemClick}
+                />
+              )}
 
-          </React.Suspense>
+            </React.Suspense>
+          </ErrorBoundary>
 
 
           {/* iOS Floating Telegram Community Action Button (Bottom Right) */}

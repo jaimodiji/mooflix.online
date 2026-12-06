@@ -1032,7 +1032,7 @@ export async function handleEdgeRequest(req: Request, env: EdgeEnv = {}): Promis
     return handleCustomPlayerProxy(req, url);
   }
   if (path === "/api/custom-player/subtitles") {
-    return handleCustomPlayerSubtitles(url);
+    return handleCustomPlayerSubtitles(url, env.TMDB_API_KEY || FALLBACK_TMDB_KEY);
   }
   if (path === "/api/player/proxy") {
     return handlePlayerProxy(req, url);

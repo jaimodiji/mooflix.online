@@ -51,7 +51,8 @@ export default defineConfig(({ mode }) => {
             ],
           },
           workbox: {
-            globPatterns: ['index.html', 'favicon.svg', 'manifest.webmanifest', 'assets/index-*.{js,css}', 'assets/vendor-*.js'],
+            globPatterns: ['favicon.svg', 'manifest.webmanifest', 'assets/index-*.{js,css}', 'assets/vendor-*.js'],
+            navigateFallback: null,
             navigateFallbackDenylist: [
               /^\/api\//,
               /^\/\.netlify\//,
@@ -63,6 +64,18 @@ export default defineConfig(({ mode }) => {
               /^\/player\//,
             ],
             runtimeCaching: [
+              {
+                urlPattern: ({ request }) => request.mode === 'navigate',
+                handler: 'NetworkFirst',
+                options: {
+                  cacheName: 'html-navigation-cache',
+                  networkTimeoutSeconds: 3,
+                  expiration: {
+                    maxEntries: 10,
+                    maxAgeSeconds: 60 * 60,
+                  },
+                },
+              },
               {
                 urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
                 handler: 'CacheFirst',

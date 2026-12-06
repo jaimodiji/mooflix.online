@@ -38,7 +38,7 @@ const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
       setLoading(true);
       if (modalRef.current) modalRef.current.scrollTo(0, 0);
       try {
-        const extendedDetails = await fetchExtendedDetails(item.id, item.type);
+        const extendedDetails = await fetchExtendedDetails(String(item.tmdbId || item.id), item.type || 'movie');
         setDetails(extendedDetails);
       } catch (error) { 
         console.error('Failed to load movie details:', error); 
@@ -132,7 +132,7 @@ const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
                   />
                 ) : (
                   <h1 className="text-2xl md:text-4xl font-extrabold mb-3 tracking-tight text-white drop-shadow-lg">
-                    {item.title}
+                    {item.title || 'Untitled'}
                   </h1>
                 )}
                 
@@ -306,7 +306,7 @@ const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
                             <img src={actor.profilePath} alt={actor.name} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                           ) : (
                             <div className="w-full h-full flex items-center justify-center text-xs text-neutral-500 font-bold">
-                              {actor.name.charAt(0)}
+                              {(actor.name || '?').charAt(0)}
                             </div>
                           )}
                         </div>

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Play, X, Film, Star, Plus, Check, Download, Share2, ExternalLink, RefreshCw, ChevronLeft, ChevronRight } from 'lucide-react';
 import { ContentItem, ExtendedDetails, Episode, PlayConfig } from '../types';
 import { fetchExtendedDetails, fetchEpisodes } from '../services/tmdbService';
+import { DetailsModalSkeleton } from './Skeletons';
 import { SocialBacklinkShareModal } from './SocialBacklinkShareModal';
 import { getDownloadUrl } from '../utils/playerUtils';
 
@@ -50,7 +51,7 @@ const SeriesDetailsModal: React.FC<SeriesDetailsModalProps> = ({
       setLoadingDetails(true);
       if (modalRef.current) modalRef.current.scrollTo(0, 0);
       try {
-        const extendedDetails = await fetchExtendedDetails(item.id, item.type);
+        const extendedDetails = await fetchExtendedDetails(String(item.tmdbId || item.id), 'series');
         setDetails(extendedDetails);
         
         if (extendedDetails.seasons && extendedDetails.seasons.length > 0) {
@@ -86,7 +87,7 @@ const SeriesDetailsModal: React.FC<SeriesDetailsModalProps> = ({
     const fetchSeasonEpisodes = async () => {
       setLoadingEpisodes(true);
       try {
-        const episodeData = await fetchEpisodes(item.id, activeSeason);
+        const episodeData = await fetchEpisodes(String(item.tmdbId || item.id), activeSeason);
         setEpisodes(episodeData);
       } catch (error) { 
         setEpisodes([]); 
@@ -95,7 +96,7 @@ const SeriesDetailsModal: React.FC<SeriesDetailsModalProps> = ({
       }
     };
     fetchSeasonEpisodes();
-  }, [activeSeason, item.id]);
+  }, [activeSeason, item.id, item.tmdbId]);
 
   useEffect(() => {
     try {
@@ -148,9 +149,7 @@ const SeriesDetailsModal: React.FC<SeriesDetailsModalProps> = ({
         </button>
 
         {loadingDetails ? (
-          <div className="min-h-[50vh] flex flex-col items-center justify-center gap-3">
-            <div className="w-8 h-8 border-2 border-white/20 border-t-white rounded-full animate-spin"></div>
-          </div>
+          <DetailsModalSkeleton />
         ) : (
           <>
             {/* Hero Area */}
@@ -179,7 +178,7 @@ const SeriesDetailsModal: React.FC<SeriesDetailsModalProps> = ({
                   />
                 ) : (
                   <h1 className="text-2xl md:text-4xl font-extrabold mb-3 tracking-tight text-white drop-shadow-lg">
-                    {item.title}
+                    {item.title || 'Untitled'}
                   </h1>
                 )}
                 
@@ -506,7 +505,7 @@ const SeriesDetailsModal: React.FC<SeriesDetailsModalProps> = ({
                             <img src={actor.profilePath} alt={actor.name} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                           ) : (
                             <div className="w-full h-full flex items-center justify-center text-xs text-neutral-500 font-bold">
-                              {actor.name.charAt(0)}
+                              {(actor.name || '?').charAt(0)}
                             </div>
                           )}
                         </div>

@@ -1453,7 +1453,7 @@ app.get("/api/custom-player/stream", async (req, res) => {
 app.get("/api/custom-player/subtitles", async (req, res) => {
   try {
     const fullUrl = `${req.protocol}://${req.get("host") || "localhost"}${req.originalUrl}`;
-    const edgeRes = await handleCustomPlayerSubtitles(new URL(fullUrl));
+    const edgeRes = await handleCustomPlayerSubtitles(new URL(fullUrl), TMDB_RESOLVE_KEY);
     res.status(edgeRes.status);
     edgeRes.headers.forEach((value, key) => {
       res.setHeader(key, value);

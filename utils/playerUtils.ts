@@ -218,3 +218,256 @@ export const bindFullscreenLandscapeLock = (): (() => void) => {
   };
 };
 
+const PREF_SERVER_KEY = 'mooflix_pref_server';
+const PREF_STREAM_KEY = 'mooflix_pref_stream_provider';
+const PREF_AUDIO_KEY = 'mooflix_pref_audio';
+
+export const getPreferredServer = (): '1' | '3' | '4' => {
+  if (typeof window === 'undefined') return '1';
+  try {
+    const saved = localStorage.getItem(PREF_SERVER_KEY);
+    return saved ? normalizeServerNo(saved) : '1';
+  } catch {
+    return '1';
+  }
+};
+
+export const savePreferredServer = (serverNo: ServerProvider | string | number): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(PREF_SERVER_KEY, normalizeServerNo(serverNo));
+  } catch {}
+};
+
+function extractProviderPrefix(sourceId?: string): string {
+  return String(sourceId || '').trim().replace(/-\d+$/, '');
+}
+
+export interface StreamProviderPref {
+  prefix: string;
+  label: string;
+}
+
+export const getPreferredStreamProvider = (): StreamProviderPref | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(PREF_STREAM_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && (parsed.prefix || parsed.label)) {
+      return {
+        prefix: String(parsed.prefix || ''),
+        label: String(parsed.label || ''),
+      };
+    }
+  } catch {}
+  return null;
+};
+
+export const savePreferredStreamProvider = (sourceId: string | undefined, label: string): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(
+      PREF_STREAM_KEY,
+      JSON.stringify({
+        prefix: extractProviderPrefix(sourceId),
+        label: String(label || '').trim(),
+      })
+    );
+  } catch {}
+};
+
+export const orderSourcesByPreference = <T extends { id?: string; label: string }>(sources: T[]): T[] => {
+  const pref = getPreferredStreamProvider();
+  if (!pref || sources.length <= 1) return sources;
+
+  const prefIdx = sources.findIndex((src) => {
+    const srcPrefix = extractProviderPrefix(src.id);
+    if (pref.prefix && srcPrefix && srcPrefix === pref.prefix) return true;
+    if (pref.label && src.label.toLowerCase() === pref.label.toLowerCase()) return true;
+    return false;
+  });
+
+  if (prefIdx <= 0) return sources;
+  const preferred = sources[prefIdx];
+  return [preferred, ...sources.slice(0, prefIdx), ...sources.slice(prefIdx + 1)];
+};
+
+export interface AudioPreference {
+  lang: string;
+  label: string;
+}
+
+const AUDIO_LANG_ALIASES: Record<string, string> = {
+  hi: 'hi',
+  hin: 'hi',
+  hindi: 'hi',
+  'हिन्दी': 'hi',
+  'हिंदी': 'hi',
+  en: 'en',
+  eng: 'en',
+  english: 'en',
+  ta: 'ta',
+  tam: 'ta',
+  tamil: 'ta',
+  'தமிழ்': 'ta',
+  te: 'te',
+  tel: 'te',
+  telugu: 'te',
+  'తెలుగు': 'te',
+  ml: 'ml',
+  mal: 'ml',
+  malayalam: 'ml',
+  kn: 'kn',
+  kan: 'kn',
+  kannada: 'kn',
+  bn: 'bn',
+  ben: 'bn',
+  bengali: 'bn',
+  bangla: 'bn',
+  mr: 'mr',
+  mar: 'mr',
+  marathi: 'mr',
+  pa: 'pa',
+  pan: 'pa',
+  punjabi: 'pa',
+  ur: 'ur',
+  urd: 'ur',
+  urdu: 'ur',
+  ja: 'ja',
+  jpn: 'ja',
+  japanese: 'ja',
+  '日本語': 'ja',
+  ko: 'ko',
+  kor: 'ko',
+  korean: 'ko',
+  '한국어': 'ko',
+  fr: 'fr',
+  fra: 'fr',
+  fre: 'fr',
+  french: 'fr',
+  'français': 'fr',
+  es: 'es',
+  spa: 'es',
+  spanish: 'es',
+  'español': 'es',
+  de: 'de',
+  ger: 'de',
+  deu: 'de',
+  german: 'de',
+  deutsch: 'de',
+  it: 'it',
+  ita: 'it',
+  italian: 'it',
+  pt: 'pt',
+  por: 'pt',
+  portuguese: 'pt',
+  ru: 'ru',
+  rus: 'ru',
+  russian: 'ru',
+  ar: 'ar',
+  ara: 'ar',
+  arabic: 'ar',
+  tr: 'tr',
+  tur: 'tr',
+  turkish: 'tr',
+  id: 'id',
+  ind: 'id',
+  indonesian: 'id',
+  zh: 'zh',
+  zho: 'zh',
+  chi: 'zh',
+  chinese: 'zh',
+  mandarin: 'zh',
+};
+
+function resolveCanonicalAudioLang(lang?: string, label?: string): string {
+  const cleanLang = String(lang || '').trim().toLowerCase().split(/[-_]/)[0];
+  if (cleanLang && AUDIO_LANG_ALIASES[cleanLang]) {
+    return AUDIO_LANG_ALIASES[cleanLang];
+  }
+  const cleanLabel = String(label || '').trim().toLowerCase();
+  if (!cleanLabel) return cleanLang;
+
+  // Match whole words for ASCII tokens and exact substring for non-ASCII native script labels
+  const words = cleanLabel.split(/[^a-z0-9]+/).filter(Boolean);
+  for (const w of words) {
+    if (AUDIO_LANG_ALIASES[w]) {
+      return AUDIO_LANG_ALIASES[w];
+    }
+  }
+  for (const [token, canonical] of Object.entries(AUDIO_LANG_ALIASES)) {
+    if (/[^\x00-\x7F]/.test(token) && cleanLabel.includes(token)) {
+      return canonical;
+    }
+  }
+  return cleanLang;
+}
+
+export const getPreferredAudio = (): AudioPreference | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(PREF_AUDIO_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && (parsed.lang || parsed.label)) {
+      return {
+        lang: String(parsed.lang || ''),
+        label: String(parsed.label || ''),
+      };
+    }
+  } catch {}
+  return null;
+};
+
+export const savePreferredAudio = (lang: string, label: string): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(
+      PREF_AUDIO_KEY,
+      JSON.stringify({
+        lang: String(lang || '').trim().toLowerCase(),
+        label: String(label || '').trim(),
+      })
+    );
+  } catch {}
+};
+
+export const findPreferredAudioIndex = <T extends { index: number; lang: string; label: string }>(
+  tracks: T[]
+): number => {
+  if (tracks.length === 0) return -1;
+
+  // 1. Honor explicit saved user preference first (if present in this stream)
+  const pref = getPreferredAudio();
+  if (pref) {
+    const prefCanonical = resolveCanonicalAudioLang(pref.lang, pref.label);
+    const prefLabelLower = pref.label.trim().toLowerCase();
+
+    if (prefLabelLower) {
+      const exactLabel = tracks.find((t) => t.label.trim().toLowerCase() === prefLabelLower);
+      if (exactLabel) return exactLabel.index;
+    }
+
+    if (prefCanonical) {
+      const langMatch = tracks.find(
+        (t) => resolveCanonicalAudioLang(t.lang, t.label) === prefCanonical
+      );
+      if (langMatch) return langMatch.index;
+    }
+  }
+
+  // 2. Default priority: Hindi first (supports Hindi dubbed & native Hindi content)
+  const hindiTrack = tracks.find(
+    (t) => resolveCanonicalAudioLang(t.lang, t.label) === 'hi'
+  );
+  if (hindiTrack) return hindiTrack.index;
+
+  // 3. Fallback: English when Hindi is unavailable
+  const englishTrack = tracks.find(
+    (t) => resolveCanonicalAudioLang(t.lang, t.label) === 'en'
+  );
+  if (englishTrack) return englishTrack.index;
+
+  return -1;
+};

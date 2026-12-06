@@ -374,6 +374,14 @@ const mapToContentItem = (item: any): ContentItem => {
 
   const posterUrl = item.poster_path ? `${IMAGE_BASE}/${posterSize}${item.poster_path}` : (item.poster || item.thumbnail || 'https://via.placeholder.com/342x513?text=No+Poster');
 
+  const rawExplicitType = typeof item.type === 'string' ? item.type.toLowerCase() : '';
+  const normalizedExplicitType =
+    rawExplicitType === 'movie'
+      ? 'movie'
+      : (rawExplicitType === 'series' || rawExplicitType === 'tv' || rawExplicitType === 'anime')
+        ? 'series'
+        : null;
+
   return {
     id: item.id?.toString() || Math.random().toString(36).substr(2, 9),
     tmdbId: item.id || undefined,
@@ -384,7 +392,7 @@ const mapToContentItem = (item: any): ContentItem => {
     backdrop: item.backdrop_path ? `${IMAGE_BASE}/${backdropSize}${item.backdrop_path}` : (item.poster_path ? `${IMAGE_BASE}/${backdropSize}${item.poster_path}` : (item.poster || 'https://via.placeholder.com/1280x720?text=Moflix')),
     rating: item.vote_average ? item.vote_average.toFixed(1) : (item.rating ? item.rating.toString() : 'N/A'),
     year: new Date(releaseDate || 'N/A').getFullYear() || item.year || 0,
-    type: item.type ? item.type : (isSeries ? 'series' : 'movie'),
+    type: normalizedExplicitType || (isSeries ? 'series' : 'movie'),
     badge,
     badgeType,
     releaseDateText: releaseDate,
@@ -1442,7 +1450,7 @@ export const fetchExtendedDetails = async (id: string, type: 'movie' | 'series' 
     const uniqueRecs = Array.from(new Map(combinedRecs.map(item => [item.id, item])).values());
     const recommendations = uniqueRecs
       .filter(isItemReleased)
-      .map((i: any) => ({ ...i, media_type: type === 'series' ? 'tv' : 'movie' }))
+      .map((i: any) => ({ ...i, media_type: isTvShow ? 'tv' : 'movie' }))
       .map(mapToContentItem);
 
     const screenshots = (data.images?.backdrops || [])
@@ -1676,30 +1684,62 @@ export const fetchOnTheAirSeries = async (page = 1): Promise<ContentItem[]> => {
 
 export const fetchContentItemById = async (id: string, type: 'movie' | 'series' | string = 'movie'): Promise<ContentItem | null> => {
   try {
-    const isTv = type === 'series' || type === 'tv' || type === 'shows';
-    const primaryType = isTv ? 'tv' : 'movie';
-    const fallbackType = isTv ? 'movie' : 'tv';
+    const isTv = type === 'series' || type === 'tv' || type === 'shows' || type === 'anime';
+    const primaryType: 'tv' | 'movie' = isTv ? 'tv' : 'movie';
+    const fallbackType: 'tv' | 'movie' = isTv ? 'movie' : 'tv';
 
+    let targetId = String(id || '').trim();
+    let preferredType: 'tv' | 'movie' = primaryType;
+
+    // Resolve IMDb IDs (e.g., tt0903747) via TMDB /find endpoint first so TV & movie lookups work reliably
+    if (/^tt\d+$/i.test(targetId)) {
+      try {
+        const findData = await cachedFetch(`${BASE_URL}/find/${targetId}?api_key=${API_KEY}&external_source=imdb_id`);
+        const tvMatch = findData?.tv_results?.[0];
+        const movieMatch = findData?.movie_results?.[0];
+        if (isTv && tvMatch?.id) {
+          targetId = String(tvMatch.id);
+          preferredType = 'tv';
+        } else if (!isTv && movieMatch?.id) {
+          targetId = String(movieMatch.id);
+          preferredType = 'movie';
+        } else if (tvMatch?.id) {
+          targetId = String(tvMatch.id);
+          preferredType = 'tv';
+        } else if (movieMatch?.id) {
+          targetId = String(movieMatch.id);
+          preferredType = 'movie';
+        }
+      } catch {
+        // continue with direct lookup fallback
+      }
+    }
+
+    const secondaryType: 'tv' | 'movie' = preferredType === 'tv' ? 'movie' : 'tv';
     let data: any = null;
-    let resolvedMediaType: 'tv' | 'movie' = primaryType;
+    let resolvedMediaType: 'tv' | 'movie' = preferredType;
 
     try {
-      data = await cachedFetch(`${BASE_URL}/${primaryType}/${id}?api_key=${API_KEY}&language=${LANGUAGE}`);
+      data = await cachedFetch(`${BASE_URL}/${preferredType}/${targetId}?api_key=${API_KEY}&language=${LANGUAGE}`);
     } catch {
       // primary fetch failed, try fallback
     }
 
     if (!data || !data.id) {
       try {
-        data = await cachedFetch(`${BASE_URL}/${fallbackType}/${id}?api_key=${API_KEY}&language=${LANGUAGE}`);
-        resolvedMediaType = fallbackType;
+        data = await cachedFetch(`${BASE_URL}/${secondaryType}/${targetId}?api_key=${API_KEY}&language=${LANGUAGE}`);
+        resolvedMediaType = secondaryType;
       } catch {
         // fallback failed
       }
     }
 
     if (!data || !data.id || isItemAdult(data)) return null;
-    return mapToContentItem({ ...data, media_type: resolvedMediaType });
+    return mapToContentItem({
+      ...data,
+      media_type: resolvedMediaType,
+      type: resolvedMediaType === 'tv' ? 'series' : 'movie',
+    });
   } catch (err) {
     console.error(`fetchContentItemById for ${id} failed:`, err);
     return null;

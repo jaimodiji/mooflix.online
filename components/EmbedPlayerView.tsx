@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { ContentItem } from '../types';
 import { fetchContentItemById, fetchImdbId, resolveTmdbId } from '../services/tmdbService';
-import { getEmbedUrl, normalizeServerNo, bindFullscreenLandscapeLock } from '../utils/playerUtils';
+import { getEmbedUrl, normalizeServerNo, bindFullscreenLandscapeLock, getPreferredServer, savePreferredServer } from '../utils/playerUtils';
 import { CustomHlsPlayer } from './CustomHlsPlayer';
 
 interface EmbedPlayerViewProps {
@@ -37,7 +37,8 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
 
   const rawSeason = Number(params.season || searchParams.get('s') || searchParams.get('season') || 1);
   const rawEpisode = Number(params.episode || searchParams.get('e') || searchParams.get('episode') || 1);
-  const initialSrv = normalizeServerNo(searchParams.get('server') || '1') as ServerKey;
+  const explicitSrvParam = searchParams.get('server');
+  const initialSrv = normalizeServerNo(explicitSrvParam || getPreferredServer()) as ServerKey;
 
   const [season, setSeason] = useState<number>(rawSeason > 0 ? rawSeason : 1);
   const [episode, setEpisode] = useState<number>(rawEpisode > 0 ? rawEpisode : 1);
@@ -277,6 +278,7 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
   }, []);
 
   const handleSelectServer = (srvId: ServerKey) => {
+    savePreferredServer(srvId);
     setIsServerMenuOpen(false);
     setServerError(null);
     setSwitchNotice(null);
@@ -442,7 +444,7 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
               season={season}
               episode={episode}
               leftClearanceClass="pl-3 sm:pl-5"
-              rightClearanceClass="pr-[56px] sm:pr-[60px]"
+              rightClearanceClass="pr-[56px] sm:pr-[62px]"
               serverOptions={SERVERS}
               activeServerId={currentServer}
               onServerSelect={(srvId) => handleSelectServer(srvId as ServerKey)}

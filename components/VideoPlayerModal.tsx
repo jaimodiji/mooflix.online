@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { ContentItem } from '../types';
 import { resolveTmdbId, fetchImdbId } from '../services/tmdbService';
-import { getEmbedUrl, normalizeServerNo, bindFullscreenLandscapeLock } from '../utils/playerUtils';
+import { getEmbedUrl, normalizeServerNo, bindFullscreenLandscapeLock, getPreferredServer, savePreferredServer } from '../utils/playerUtils';
 import { CustomHlsPlayer } from './CustomHlsPlayer';
 
 interface VideoPlayerModalProps {
@@ -52,7 +52,7 @@ function extractInitialImdb(item: ContentItem, initialImdbId?: string | null): s
 
 export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   item: initialItem,
-  initialServer = '1',
+  initialServer,
   initialSeason = 1,
   initialEpisode = 1,
   initialImdbId,
@@ -67,7 +67,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const safeInitialEpisode = Math.max(1, initialEpisode || 1);
 
   const [activeItem, setActiveItem] = useState<ContentItem>(initialItem);
-  const [currentServer, setCurrentServer] = useState<ServerKey>(normalizeServerNo(initialServer));
+  const [currentServer, setCurrentServer] = useState<ServerKey>(normalizeServerNo(initialServer || getPreferredServer()));
   const [season, setSeason] = useState<number>(safeInitialSeason);
   const [episode, setEpisode] = useState<number>(safeInitialEpisode);
   const [loading, setLoading] = useState<boolean>(true);
@@ -118,7 +118,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   useEffect(() => {
     const nextSeason = Math.max(1, initialSeason || 1);
     const nextEpisode = Math.max(1, initialEpisode || 1);
-    const nextServer = normalizeServerNo(initialServer);
+    const nextServer = normalizeServerNo(initialServer || getPreferredServer());
 
     const isEchoFromPlayer =
       activeItem.id === initialItem.id &&
@@ -452,6 +452,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   }, [handleClose]);
 
   const handleSelectServer = (serverNo: ServerKey) => {
+    savePreferredServer(serverNo);
     setIsServerMenuOpen(false);
     setServerError(null);
     setSwitchNotice(null);
@@ -600,7 +601,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               mediaType={isTv ? 'tv' : 'movie'}
               season={season}
               episode={episode}
-              leftClearanceClass="pl-[54px] sm:pl-[96px]"
+              leftClearanceClass="pl-[56px] sm:pl-[108px]"
               rightClearanceClass="pr-3 sm:pr-5"
               serverOptions={SERVERS}
               activeServerId={currentServer}

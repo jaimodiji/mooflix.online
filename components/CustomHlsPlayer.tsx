@@ -19,9 +19,17 @@ import {
   ChevronRight,
   ChevronDown,
   Server,
+  AudioLines,
+  Layers,
 } from 'lucide-react';
 import { Episode } from '../types';
 import { fetchExtendedDetails, fetchEpisodes } from '../services/tmdbService';
+import {
+  findPreferredAudioIndex,
+  orderSourcesByPreference,
+  savePreferredAudio,
+  savePreferredStreamProvider,
+} from '../utils/playerUtils';
 
 export interface PlayerServerOption {
   id: string;
@@ -163,7 +171,80 @@ function saveResumeTime(
   } catch {}
 }
 
-type ActiveMenu = 'none' | 'quality' | 'tracks' | 'speed' | 'server';
+interface ThumbnailCue {
+  start: number;
+  end: number;
+  url: string;
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+}
+
+function parseVttTimestamp(raw: string): number {
+  const parts = raw.trim().split(':');
+  if (parts.length === 3) {
+    return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + parseFloat(parts[2].replace(',', '.'));
+  }
+  if (parts.length === 2) {
+    return Number(parts[0]) * 60 + parseFloat(parts[1].replace(',', '.'));
+  }
+  return parseFloat(raw.replace(',', '.')) || 0;
+}
+
+function resolveVttSpriteUrl(imgRef: string, vttUrl: string): string {
+  const cleanImg = imgRef.trim();
+  if (!cleanImg) return '';
+  if (vttUrl.startsWith('/api/custom-player/proxy')) {
+    try {
+      const parsedProxy = new URL(vttUrl, 'https://mooflix.online');
+      const upstreamVtt = parsedProxy.searchParams.get('url');
+      const ref = parsedProxy.searchParams.get('ref') || 'none';
+      if (upstreamVtt) {
+        const absImg = new URL(cleanImg, upstreamVtt).toString();
+        const nextParams = new URLSearchParams({ url: absImg, ref });
+        return `/api/custom-player/proxy?${nextParams.toString()}`;
+      }
+    } catch {}
+  }
+  try {
+    return new URL(cleanImg, vttUrl).toString();
+  } catch {
+    return cleanImg;
+  }
+}
+
+function parseThumbnailsVtt(vttText: string, vttUrl: string): ThumbnailCue[] {
+  const cues: ThumbnailCue[] = [];
+  const blocks = vttText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split(/\n{2,}/);
+  for (const block of blocks) {
+    const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+    const timeLineIdx = lines.findIndex((l) => l.includes('-->'));
+    if (timeLineIdx === -1) continue;
+    const [startRaw, endRaw] = lines[timeLineIdx].split('-->');
+    const start = parseVttTimestamp(startRaw || '0');
+    const end = parseVttTimestamp((endRaw || '0').trim().split(/\s+/)[0]);
+    const payloadLine = lines[timeLineIdx + 1] || '';
+    if (!payloadLine) continue;
+    const [rawPath, hashPart] = payloadLine.split('#');
+    const resolvedUrl = resolveVttSpriteUrl(rawPath, vttUrl);
+    if (!resolvedUrl) continue;
+    let x: number | undefined;
+    let y: number | undefined;
+    let w: number | undefined;
+    let h: number | undefined;
+    if (hashPart && hashPart.startsWith('xywh=')) {
+      const nums = hashPart.slice(5).split(',').map((n) => Number(n));
+      if (nums.length === 4 && nums.every((n) => Number.isFinite(n))) {
+        [x, y, w, h] = nums;
+      }
+    }
+    cues.push({ start, end, url: resolvedUrl, x, y, w, h });
+  }
+  return cues;
+}
+
+type ActiveMenu = 'none' | 'quality' | 'audio' | 'subtitles' | 'streams' | 'speed' | 'server';
 
 export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   tmdbId,
@@ -201,7 +282,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   const [volume, setVolume] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem('mooflix_player_vol'));
-      return Number.isFinite(saved) && saved >= 0 && saved <= 1 ? saved : 1;
+      return Number.isFinite(saved) && saved > 0 && saved <= 1 ? saved : 1;
     } catch {
       return 1;
     }
@@ -213,10 +294,14 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   // Overlays & popovers
   const [controlsVisible, setControlsVisible] = useState<boolean>(true);
   const [activeMenu, setActiveMenu] = useState<ActiveMenu>('none');
-  const [tracksTab, setTracksTab] = useState<'subtitles' | 'audio'>('subtitles');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [skipFeedback, setSkipFeedback] = useState<'back' | 'forward' | null>(null);
   const [hoverSeek, setHoverSeek] = useState<{ leftPct: number; time: number } | null>(null);
+
+  // Timeline hover preview thumbnails (VTT sprites or lazy captured frames)
+  const [thumbnailsVttUrl, setThumbnailsVttUrl] = useState<string | null>(null);
+  const [thumbnailCues, setThumbnailCues] = useState<ThumbnailCue[]>([]);
+  const [previewThumbUrl, setPreviewThumbUrl] = useState<string | null>(null);
 
   // Quality / Audio / Subtitles
   const [qualityLevels, setQualityLevels] = useState<QualityLevelOption[]>([
@@ -241,10 +326,27 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   const skipTimerRef = useRef<number | null>(null);
   const lastTapRef = useRef<{ time: number; side: 'left' | 'right' | null }>({ time: 0, side: null });
   const restoredResumeRef = useRef<boolean>(false);
-  const hasRefreshedMidStreamRef = useRef<boolean>(false);
+  const sourcesResolvedAtRef = useRef<number>(0);
+  const lastRefreshAtRef = useRef<number>(0);
+  const quickRefreshCountRef = useRef<number>(0);
+  const hadPlaybackThisSessionRef = useRef<boolean>(false);
+  const lastGoodTimeRef = useRef<number>(0);
+  const fatalNetRetriesRef = useRef<number>(0);
+  const fatalMediaRecoveriesRef = useRef<number>(0);
+  const attachedAtRef = useRef<number>(0);
   const lastSavedClockRef = useRef<number>(0);
   const lastProgressReportRef = useRef<{ ts: number; pct: number }>({ ts: 0, pct: -1 });
   const isScrubbingRef = useRef<boolean>(false);
+  const userExplicitMuteRef = useRef<boolean>(false);
+
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const previewHlsRef = useRef<Hls | null>(null);
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const previewCacheRef = useRef<Map<number, string>>(new Map());
+  const previewDebounceRef = useRef<number | null>(null);
+  const previewInitUrlRef = useRef<string>('');
+  const previewReadyRef = useRef<boolean>(false);
+  const pendingPreviewBucketRef = useRef<number>(0);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -389,10 +491,14 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   useEffect(() => {
     restoredResumeRef.current = false;
     switchResumeTimeRef.current = null;
-    hasRefreshedMidStreamRef.current = false;
+    sourcesResolvedAtRef.current = 0;
+    lastRefreshAtRef.current = 0;
+    quickRefreshCountRef.current = 0;
+    hadPlaybackThisSessionRef.current = false;
+    lastGoodTimeRef.current = 0;
   }, [tmdbId, mediaType, season, episode]);
 
-  // Resolve stream sources list once per title/episode/retry
+  // Resolve stream sources list once per title/episode/retry (with 1 automatic silent retry on transient failure)
   useEffect(() => {
     if (!tmdbId) {
       setStreamStatus('error');
@@ -402,6 +508,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
     const controller = new AbortController();
     let mounted = true;
+    let retryTimer: number | null = null;
 
     setStreamStatus('loading');
     setErrorMsg('');
@@ -412,8 +519,10 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     setBufferedPercent(0);
     setStreamSources([]);
     setActiveSourceIndex(0);
+    setThumbnailsVttUrl(null);
+    setThumbnailCues([]);
 
-    const resolveSources = async () => {
+    const resolveSources = async (attempt = 0) => {
       try {
         const params = new URLSearchParams({
           type: mediaType,
@@ -422,6 +531,9 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         if (mediaType === 'tv') {
           params.set('s', String(season));
           params.set('e', String(episode));
+        }
+        if (retryCount > 0 || attempt > 0) {
+          params.set('r', `${retryCount}-${attempt}-${Date.now()}`);
         }
 
         const res = await fetch(`/api/custom-player/stream?${params.toString()}`, {
@@ -437,6 +549,12 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
             : [];
 
         if (!res.ok || !data?.available || sourcesList.length === 0) {
+          if (attempt < 1) {
+            retryTimer = window.setTimeout(() => {
+              if (mounted) resolveSources(attempt + 1);
+            }, 1200);
+            return;
+          }
           const msg = data?.error || 'Stream unavailable on Server 1. Switching to Server 2 or Server 3...';
           setStreamStatus('error');
           setErrorMsg(msg);
@@ -445,10 +563,19 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           return;
         }
 
-        setStreamSources(sourcesList);
+        const orderedSources = orderSourcesByPreference(sourcesList);
+        sourcesResolvedAtRef.current = Date.now();
+        setThumbnailsVttUrl(typeof data?.thumbnailsUrl === 'string' && data.thumbnailsUrl ? data.thumbnailsUrl : null);
+        setStreamSources(orderedSources);
         setActiveSourceIndex(0);
       } catch (err: any) {
         if (err?.name === 'AbortError' || !mounted) return;
+        if (attempt < 1) {
+          retryTimer = window.setTimeout(() => {
+            if (mounted) resolveSources(attempt + 1);
+          }, 1200);
+          return;
+        }
         const msg = 'Could not connect to Server 1 stream. Switching to Server 2 or Server 3...';
         setStreamStatus('error');
         setErrorMsg(msg);
@@ -457,10 +584,11 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       }
     };
 
-    resolveSources();
+    resolveSources(0);
 
     return () => {
       mounted = false;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
       controller.abort();
       if (videoRef.current) {
         saveResumeTime(
@@ -468,7 +596,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           tmdbId,
           season,
           episode,
-          videoRef.current.currentTime,
+          videoRef.current.currentTime || lastGoodTimeRef.current,
           videoRef.current.duration
         );
       }
@@ -483,8 +611,19 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     let mounted = true;
     let settledReady = false;
     let watchdogTimer: number | null = null;
+    let stallInterval: number | null = null;
+    let directRetryTimer: number | null = null;
+    let directRetryCount = 0;
+    let didSwitchOnAuthError = false;
+    let lastObservedTime = 0;
+    let stallStartMs = 0;
+    let didNudgeStall = false;
     const videoEl = videoRef.current;
     if (!videoEl) return;
+
+    attachedAtRef.current = Date.now();
+    fatalNetRetriesRef.current = 0;
+    fatalMediaRecoveriesRef.current = 0;
 
     const clearWatchdog = () => {
       if (watchdogTimer !== null) {
@@ -493,10 +632,22 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       }
     };
 
+    const clearStallInterval = () => {
+      if (stallInterval !== null) {
+        window.clearInterval(stallInterval);
+        stallInterval = null;
+      }
+    };
+
     const cleanupMediaListeners: Array<() => void> = [];
 
     const cleanupHls = () => {
       clearWatchdog();
+      clearStallInterval();
+      if (directRetryTimer !== null) {
+        window.clearTimeout(directRetryTimer);
+        directRetryTimer = null;
+      }
       while (cleanupMediaListeners.length > 0) {
         const fn = cleanupMediaListeners.pop();
         try {
@@ -528,8 +679,9 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     setSubtitleTracks([]);
     setSelectedSubtitleId('off');
 
-    videoEl.volume = volume;
-    videoEl.muted = isMuted;
+    videoEl.volume = volume > 0 ? volume : 1;
+    videoEl.muted = userExplicitMuteRef.current;
+    setIsMuted(userExplicitMuteRef.current);
     videoEl.playbackRate = playbackRate;
 
     const attemptAutoplay = () => {
@@ -537,11 +689,13 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       if (playPromise && typeof playPromise.catch === 'function') {
         playPromise.catch((err: any) => {
           if (!mounted) return;
-          if (err?.name === 'NotAllowedError' && !videoEl.muted) {
-            videoEl.muted = true;
-            setIsMuted(true);
-            videoEl.play().catch(() => {});
-            showToast('Muted for autoplay • Tap volume for sound');
+          if (err?.name === 'NotAllowedError') {
+            // Never auto-mute the player; keep sound enabled and let user press Play
+            videoEl.muted = userExplicitMuteRef.current;
+            setIsMuted(userExplicitMuteRef.current);
+            setIsPlaying(false);
+            setControlsVisible(true);
+            showToast('Tap Play to start with sound');
           }
         });
       }
@@ -550,13 +704,18 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     const markReady = () => {
       if (!mounted || settledReady) return;
       settledReady = true;
+      hadPlaybackThisSessionRef.current = true;
       clearWatchdog();
       setStreamStatus('ready');
       setIsBuffering(false);
       onStreamReady?.();
-      if (switchResumeTimeRef.current !== null && switchResumeTimeRef.current > 1) {
-        videoEl.currentTime = switchResumeTimeRef.current;
-        switchResumeTimeRef.current = null;
+      if (switchResumeTimeRef.current !== null && switchResumeTimeRef.current > 1 && videoEl.readyState >= 1) {
+        try {
+          videoEl.currentTime = switchResumeTimeRef.current;
+          lastGoodTimeRef.current = switchResumeTimeRef.current;
+          switchResumeTimeRef.current = null;
+          restoredResumeRef.current = true;
+        } catch {}
       }
       attemptAutoplay();
     };
@@ -566,19 +725,38 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       clearWatchdog();
       if (videoEl.currentTime > 2) {
         switchResumeTimeRef.current = videoEl.currentTime;
+        lastGoodTimeRef.current = videoEl.currentTime;
+      } else if (lastGoodTimeRef.current > 2 && switchResumeTimeRef.current === null) {
+        switchResumeTimeRef.current = lastGoodTimeRef.current;
       }
-      if (activeSourceIndex + 1 < streamSources.length) {
+
+      const now = Date.now();
+      const sourceAgeMs = sourcesResolvedAtRef.current > 0 ? now - sourcesResolvedAtRef.current : 0;
+      const hadActivePlayback =
+        settledReady || hadPlaybackThisSessionRef.current || (switchResumeTimeRef.current ?? 0) > 5;
+
+      // If current tokens are older than 3 minutes after active playback, refresh fresh tokens right away instead of cycling stale URLs
+      const shouldPreferFreshResolve = hadActivePlayback && sourceAgeMs > 3 * 60 * 1000;
+      if (!shouldPreferFreshResolve && activeSourceIndex + 1 < streamSources.length) {
         const nextSource = streamSources[activeSourceIndex + 1];
         showToast(`Switching to ${nextSource.label}...`);
         setActiveSourceIndex((idx) => idx + 1);
         return;
       }
-      if (!hasRefreshedMidStreamRef.current && (settledReady || (switchResumeTimeRef.current ?? 0) > 5)) {
-        hasRefreshedMidStreamRef.current = true;
-        showToast('Refreshing stream connection...');
-        setRetryCount((c) => c + 1);
-        return;
+
+      if (now - lastRefreshAtRef.current > 90_000) {
+        quickRefreshCountRef.current = 0;
       }
+      if (hadActivePlayback || quickRefreshCountRef.current < 1) {
+        if (quickRefreshCountRef.current < 2) {
+          quickRefreshCountRef.current += 1;
+          lastRefreshAtRef.current = now;
+          showToast('Refreshing stream connection...');
+          setRetryCount((c) => c + 1);
+          return;
+        }
+      }
+
       setStreamStatus('error');
       setErrorMsg(fallbackMsg);
       setIsBuffering(false);
@@ -589,7 +767,53 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     watchdogTimer = window.setTimeout(() => {
       if (!mounted || settledReady) return;
       advanceOrFail('Stream timed out on Server 1. Switching to Server 2 or Server 3...');
-    }, 12000);
+    }, 15000);
+
+    // Active playback stall watchdog: nudge at 10s, fail over cleanly at 18s without losing position
+    stallInterval = window.setInterval(() => {
+      if (!mounted || !settledReady) return;
+      if (videoEl.paused || videoEl.ended) {
+        stallStartMs = 0;
+        didNudgeStall = false;
+        lastObservedTime = videoEl.currentTime;
+        return;
+      }
+
+      if (Math.abs(videoEl.currentTime - lastObservedTime) >= 0.15) {
+        lastObservedTime = videoEl.currentTime;
+        stallStartMs = 0;
+        didNudgeStall = false;
+        return;
+      }
+
+      if (videoEl.readyState >= 3) {
+        stallStartMs = 0;
+        didNudgeStall = false;
+        return;
+      }
+
+      if (stallStartMs === 0) {
+        stallStartMs = Date.now();
+        return;
+      }
+
+      const stalledForMs = Date.now() - stallStartMs;
+      if (stalledForMs >= 10000 && !didNudgeStall) {
+        didNudgeStall = true;
+        if (hlsRef.current) {
+          try {
+            hlsRef.current.startLoad(videoEl.currentTime);
+          } catch {}
+        } else {
+          try {
+            videoEl.play().catch(() => {});
+          } catch {}
+        }
+      } else if (stalledForMs >= 18000 && !didSwitchOnAuthError) {
+        didSwitchOnAuthError = true;
+        advanceOrFail('Stream stalled on Server 1. Switching to next available mirror...');
+      }
+    }, 3000);
 
     const sourceKind = inferStreamType(activeSource);
 
@@ -610,6 +834,24 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         }
       };
       const onDirectError = () => {
+        if (!mounted) return;
+        if (directRetryCount < 2) {
+          directRetryCount += 1;
+          if (videoEl.currentTime > 2) {
+            switchResumeTimeRef.current = videoEl.currentTime;
+            lastGoodTimeRef.current = videoEl.currentTime;
+          } else if (lastGoodTimeRef.current > 2 && switchResumeTimeRef.current === null) {
+            switchResumeTimeRef.current = lastGoodTimeRef.current;
+          }
+          settledReady = false;
+          setIsBuffering(true);
+          directRetryTimer = window.setTimeout(() => {
+            if (!mounted) return;
+            videoEl.src = activeSource.url;
+            videoEl.load();
+          }, 1000);
+          return;
+        }
         advanceOrFail('Direct video stream failed on Server 1. Switching to Server 2 or Server 3...');
       };
 
@@ -630,15 +872,26 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         enableWorker: true,
         lowLatencyMode: false,
         backBufferLength: 60,
-        maxBufferLength: 45,
+        maxBufferLength: 60,
+        maxMaxBufferLength: 120,
+        maxBufferHole: 0.5,
+        highBufferWatchdogPeriod: 2,
+        nudgeOffset: 0.2,
+        nudgeMaxRetry: 6,
         startLevel: -1,
-        manifestLoadingTimeOut: 9000,
-        manifestLoadingMaxRetry: 1,
-        levelLoadingTimeOut: 9000,
-        levelLoadingMaxRetry: 1,
-        fragLoadingTimeOut: 12000,
+        abrEwmaDefaultEstimate: 2500000,
+        manifestLoadingTimeOut: 12000,
+        manifestLoadingMaxRetry: 3,
+        manifestLoadingRetryDelay: 800,
+        levelLoadingTimeOut: 12000,
+        levelLoadingMaxRetry: 4,
+        levelLoadingRetryDelay: 800,
+        fragLoadingTimeOut: 16000,
+        fragLoadingMaxRetry: 6,
+        fragLoadingRetryDelay: 800,
       });
       hlsRef.current = hls;
+      let lastAppliedAudioCount = 0;
 
       const syncAudioAndSubs = () => {
         if (!mounted) return;
@@ -648,7 +901,20 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           lang: t.lang || '',
         }));
         setAudioTracks(aList);
-        if (hls.audioTrack >= 0) setSelectedAudioIndex(hls.audioTrack);
+        if (aList.length > 0 && aList.length !== lastAppliedAudioCount) {
+          lastAppliedAudioCount = aList.length;
+          const preferredIdx = findPreferredAudioIndex(aList);
+          if (preferredIdx >= 0) {
+            if (hls.audioTrack !== preferredIdx) {
+              hls.audioTrack = preferredIdx;
+            }
+            setSelectedAudioIndex(preferredIdx);
+          } else if (hls.audioTrack >= 0) {
+            setSelectedAudioIndex(hls.audioTrack);
+          }
+        } else if (hls.audioTrack >= 0) {
+          setSelectedAudioIndex(hls.audioTrack);
+        }
 
         const sList: SubtitleTrackOption[] = (hls.subtitleTracks || []).map((t, i) => ({
           id: `hls-${i}`,
@@ -686,33 +952,55 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         if (mounted && typeof d?.id === 'number') setSelectedAudioIndex(d.id);
       });
 
-      let fatalMediaRecoveries = 0;
-      let fatalNetRetries = 0;
       hls.on(Hls.Events.ERROR, (_event, errData) => {
-        if (!mounted || !errData?.fatal) return;
+        if (!mounted || !errData) return;
         const details = errData.details;
         const statusCode = Number((errData as any)?.response?.code || 0);
+        const isExpiredOrDenied = statusCode === 401 || statusCode === 403 || statusCode === 410;
+
+        // Immediately switch mirror / refresh tokens on 401/403/410 even before frag retries exhaust
         if (
-          statusCode === 401 ||
-          statusCode === 403 ||
+          isExpiredOrDenied &&
+          !didSwitchOnAuthError &&
+          (details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
+            details === Hls.ErrorDetails.LEVEL_LOAD_ERROR ||
+            details === Hls.ErrorDetails.AUDIO_TRACK_LOAD_ERROR ||
+            details === Hls.ErrorDetails.FRAG_LOAD_ERROR ||
+            details === Hls.ErrorDetails.KEY_LOAD_ERROR)
+        ) {
+          didSwitchOnAuthError = true;
+          advanceOrFail('Stream session expired on Server 1. Refreshing stream...');
+          return;
+        }
+
+        if (!errData.fatal) return;
+
+        if (
+          isExpiredOrDenied ||
           details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
           details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT ||
           details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR
         ) {
-          advanceOrFail('Playback interrupted on Server 1. Switching to Server 2 or Server 3...');
+          if (!didSwitchOnAuthError) {
+            didSwitchOnAuthError = true;
+            advanceOrFail('Playback interrupted on Server 1. Switching to Server 2 or Server 3...');
+          }
           return;
         }
-        if (errData.type === Hls.ErrorTypes.NETWORK_ERROR && fatalNetRetries < 3) {
-          fatalNetRetries += 1;
+        if (errData.type === Hls.ErrorTypes.NETWORK_ERROR && fatalNetRetriesRef.current < 3) {
+          fatalNetRetriesRef.current += 1;
           hls.startLoad();
           return;
         }
-        if (errData.type === Hls.ErrorTypes.MEDIA_ERROR && fatalMediaRecoveries < 2) {
-          fatalMediaRecoveries += 1;
+        if (errData.type === Hls.ErrorTypes.MEDIA_ERROR && fatalMediaRecoveriesRef.current < 2) {
+          fatalMediaRecoveriesRef.current += 1;
           hls.recoverMediaError();
           return;
         }
-        advanceOrFail('Playback interrupted on Server 1. Switching to Server 2 or Server 3...');
+        if (!didSwitchOnAuthError) {
+          didSwitchOnAuthError = true;
+          advanceOrFail('Playback interrupted on Server 1. Switching to Server 2 or Server 3...');
+        }
       });
 
       hls.loadSource(activeSource.url);
@@ -743,6 +1031,179 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       cleanupHls();
     };
   }, [streamSources, activeSourceIndex]);
+
+  // Fetch WebVTT timeline sprite thumbnails when available
+  useEffect(() => {
+    if (!thumbnailsVttUrl) {
+      setThumbnailCues([]);
+      return;
+    }
+    const controller = new AbortController();
+    fetch(thumbnailsVttUrl, { signal: controller.signal })
+      .then((r) => (r.ok ? r.text() : ''))
+      .then((txt) => {
+        if (txt) {
+          setThumbnailCues(parseThumbnailsVtt(txt, thumbnailsVttUrl));
+        } else {
+          setThumbnailCues([]);
+        }
+      })
+      .catch(() => setThumbnailCues([]));
+    return () => controller.abort();
+  }, [thumbnailsVttUrl]);
+
+  // Reset timeline preview video cache whenever active source URL changes or unmounts
+  useEffect(() => {
+    const cleanupPreview = () => {
+      previewCacheRef.current.clear();
+      previewReadyRef.current = false;
+      previewInitUrlRef.current = '';
+      setPreviewThumbUrl(null);
+      if (previewDebounceRef.current) {
+        window.clearTimeout(previewDebounceRef.current);
+        previewDebounceRef.current = null;
+      }
+      if (previewHlsRef.current) {
+        try {
+          previewHlsRef.current.destroy();
+        } catch {}
+        previewHlsRef.current = null;
+      }
+      if (previewVideoRef.current) {
+        try {
+          previewVideoRef.current.pause();
+          previewVideoRef.current.removeAttribute('src');
+          previewVideoRef.current.load();
+        } catch {}
+      }
+    };
+    cleanupPreview();
+    return cleanupPreview;
+  }, [streamSources, activeSourceIndex]);
+
+  // Lazy frame-capture preview when hovering timeline on streams without a VTT sprite sheet
+  useEffect(() => {
+    if (!hoverSeek) {
+      if (previewDebounceRef.current) {
+        window.clearTimeout(previewDebounceRef.current);
+        previewDebounceRef.current = null;
+      }
+      return;
+    }
+
+    if (thumbnailCues.length > 0) {
+      return;
+    }
+
+    const activeSource = streamSources[activeSourceIndex];
+    if (!activeSource?.url || !Number.isFinite(duration) || duration <= 0) return;
+
+    const bucket = Math.max(0, Math.min(Math.floor(duration), Math.round(hoverSeek.time / 3) * 3));
+    pendingPreviewBucketRef.current = bucket;
+
+    const cachedFrame = previewCacheRef.current.get(bucket);
+    if (cachedFrame) {
+      setPreviewThumbUrl(cachedFrame);
+      return;
+    }
+
+    if (previewDebounceRef.current) {
+      window.clearTimeout(previewDebounceRef.current);
+    }
+
+    previewDebounceRef.current = window.setTimeout(() => {
+      if (!previewVideoRef.current) {
+        const pv = document.createElement('video');
+        pv.muted = true;
+        pv.playsInline = true;
+        pv.preload = 'auto';
+        pv.crossOrigin = 'anonymous';
+        previewVideoRef.current = pv;
+      }
+      if (!previewCanvasRef.current) {
+        const c = document.createElement('canvas');
+        c.width = 160;
+        c.height = 90;
+        previewCanvasRef.current = c;
+      }
+
+      const pv = previewVideoRef.current;
+      const canvas = previewCanvasRef.current;
+
+      const drawFrame = () => {
+        try {
+          const ctx = canvas.getContext('2d');
+          if (!ctx || pv.videoWidth === 0 || pv.videoHeight === 0 || pv.readyState < 2) return;
+          ctx.drawImage(pv, 0, 0, canvas.width, canvas.height);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+          const snapped = Math.max(0, Math.min(Math.floor(duration), Math.round(pv.currentTime / 3) * 3));
+          if (previewCacheRef.current.size >= 80) {
+            const firstKey = previewCacheRef.current.keys().next().value;
+            if (typeof firstKey === 'number') previewCacheRef.current.delete(firstKey);
+          }
+          previewCacheRef.current.set(snapped, dataUrl);
+          previewCacheRef.current.set(pendingPreviewBucketRef.current, dataUrl);
+          setPreviewThumbUrl(dataUrl);
+        } catch {}
+      };
+
+      const seekToPending = () => {
+        const target = pendingPreviewBucketRef.current;
+        if (pv.readyState < 1) return;
+        pv.onseeked = drawFrame;
+        pv.onloadeddata = drawFrame;
+        try {
+          if (Math.abs(pv.currentTime - target) < 0.4 && pv.readyState >= 2) {
+            drawFrame();
+          } else {
+            pv.currentTime = target;
+          }
+        } catch {}
+      };
+
+      if (previewInitUrlRef.current !== activeSource.url) {
+        previewInitUrlRef.current = activeSource.url;
+        previewReadyRef.current = false;
+        const kind = inferStreamType(activeSource);
+        if (previewHlsRef.current) {
+          try {
+            previewHlsRef.current.destroy();
+          } catch {}
+          previewHlsRef.current = null;
+        }
+        pv.onloadedmetadata = () => {
+          previewReadyRef.current = true;
+          seekToPending();
+        };
+        if (kind === 'hls' && Hls.isSupported()) {
+          const pHls = new Hls({
+            enableWorker: true,
+            lowLatencyMode: false,
+            startLevel: 0,
+            startPosition: pendingPreviewBucketRef.current,
+            maxBufferLength: 2,
+            maxMaxBufferLength: 4,
+            backBufferLength: 0,
+          });
+          previewHlsRef.current = pHls;
+          pHls.loadSource(activeSource.url);
+          pHls.attachMedia(pv);
+        } else {
+          pv.src = activeSource.url;
+          pv.load();
+        }
+      } else if (previewReadyRef.current || pv.readyState >= 1) {
+        previewReadyRef.current = true;
+        seekToPending();
+      }
+    }, 120);
+
+    return () => {
+      if (previewDebounceRef.current) {
+        window.clearTimeout(previewDebounceRef.current);
+      }
+    };
+  }, [hoverSeek, thumbnailCues.length, streamSources, activeSourceIndex, duration]);
 
   // Combine HLS subtitles + external fetched subtitles cleanly
   const allSubtitles: SubtitleTrackOption[] = [
@@ -817,6 +1278,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     const v = videoRef.current;
     if (!v) return;
     const nextMuted = !v.muted;
+    userExplicitMuteRef.current = nextMuted;
     v.muted = nextMuted;
     setIsMuted(nextMuted);
     if (!nextMuted && v.volume === 0) {
@@ -828,6 +1290,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
   const handleVolumeChange = (nextVol: number) => {
     const clamped = Math.max(0, Math.min(1, nextVol));
+    userExplicitMuteRef.current = clamped === 0;
     setVolume(clamped);
     setIsMuted(clamped === 0);
     if (videoRef.current) {
@@ -857,6 +1320,8 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   };
 
   const handleSelectAudio = (trackIndex: number, label: string) => {
+    const pickedTrack = audioTracks.find((t) => t.index === trackIndex);
+    savePreferredAudio(pickedTrack?.lang || '', label);
     setSelectedAudioIndex(trackIndex);
     if (hlsRef.current) {
       hlsRef.current.audioTrack = trackIndex;
@@ -994,6 +1459,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   const handleBarPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (isScrubbingRef.current) {
       isScrubbingRef.current = false;
+      setHoverSeek(null);
       try {
         (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
       } catch {}
@@ -1043,6 +1509,11 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   const playedPercent = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
   const activeQualityLabel =
     qualityLevels.find((q) => q.index === selectedQualityIndex)?.label || 'Auto';
+  const currentActiveSource = streamSources[activeSourceIndex];
+  const isDirectExternalMp4 =
+    Boolean(currentActiveSource) &&
+    inferStreamType(currentActiveSource) === 'mp4' &&
+    /^https?:\/\//i.test(currentActiveSource.url);
 
   return (
     <div
@@ -1059,12 +1530,20 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         ref={videoRef}
         playsInline
         preload="auto"
-        crossOrigin="anonymous"
+        crossOrigin={isDirectExternalMp4 ? undefined : 'anonymous'}
         className="w-full h-full object-contain bg-black"
         onLoadedMetadata={(e) => {
           const v = e.currentTarget;
           if (Number.isFinite(v.duration) && v.duration > 0) {
             setDuration(v.duration);
+          }
+          if (switchResumeTimeRef.current !== null && switchResumeTimeRef.current > 1) {
+            v.currentTime = switchResumeTimeRef.current;
+            setCurrentTime(switchResumeTimeRef.current);
+            lastGoodTimeRef.current = switchResumeTimeRef.current;
+            switchResumeTimeRef.current = null;
+            restoredResumeRef.current = true;
+            return;
           }
           if (!restoredResumeRef.current) {
             restoredResumeRef.current = true;
@@ -1072,6 +1551,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
             if (saved >= 5 && (!v.duration || saved < v.duration * 0.95)) {
               v.currentTime = saved;
               setCurrentTime(saved);
+              lastGoodTimeRef.current = saved;
               showToast(`Resumed from ${formatClock(saved)}`);
             }
           }
@@ -1082,6 +1562,14 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           const d = v.duration;
           if (!isScrubbingRef.current) {
             setCurrentTime(t);
+          }
+          if (Number.isFinite(t) && t > 2) {
+            lastGoodTimeRef.current = t;
+            if (Date.now() - attachedAtRef.current >= 8000) {
+              quickRefreshCountRef.current = 0;
+              fatalNetRetriesRef.current = 0;
+              fatalMediaRecoveriesRef.current = 0;
+            }
           }
           if (Number.isFinite(d) && d > 0) {
             setDuration(d);
@@ -1200,9 +1688,12 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         </div>
       )}
 
-      {/* Subtle White Toast */}
-      {toastMsg && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-lg bg-black/85 border border-white/20 text-white text-xs font-medium pointer-events-none shadow-lg whitespace-nowrap max-w-[calc(100vw-32px)] truncate">
+      {/* Subtle White Toast (positioned below header so it never overlaps top buttons or open menus) */}
+      {toastMsg && activeMenu === 'none' && (
+        <div
+          className="absolute left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-lg bg-black/85 border border-white/20 text-white text-xs font-medium pointer-events-none shadow-lg whitespace-nowrap max-w-[calc(100vw-32px)] truncate"
+          style={{ top: 'max(62px, calc(env(safe-area-inset-top, 10px) + 52px))' }}
+        >
           {toastMsg}
         </div>
       )}
@@ -1227,27 +1718,27 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           controlsVisible || streamStatus === 'error' ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
-        {/* Top Gradient Scrim + Title + Episodes + Top-Right Server Button */}
+        {/* Top Gradient Scrim + Title + Episodes + Separate Stream & Server Buttons */}
         <div
           data-player-ui="true"
-          className={`relative z-40 w-full pt-2.5 pb-5 sm:pb-7 bg-gradient-to-b from-black/85 via-black/40 to-transparent flex items-center justify-between gap-2 sm:gap-3 ${leftClearanceClass} ${rightClearanceClass}`}
+          className={`relative z-40 w-full pt-2.5 pb-4 sm:pb-6 bg-gradient-to-b from-black/85 via-black/40 to-transparent flex items-center justify-between gap-1.5 sm:gap-3 ${leftClearanceClass} ${rightClearanceClass}`}
           style={{
             paddingTop: 'max(10px, env(safe-area-inset-top, 10px))',
           }}
         >
-          <div className="min-w-0 flex-1 flex items-center gap-1.5 sm:gap-2 text-white">
+          <div className="min-w-0 flex-1 flex items-center gap-1 sm:gap-2 text-white">
             <h2 className="text-xs sm:text-base font-semibold truncate text-white">
               {title}
             </h2>
             {mediaType === 'tv' && (
-              <span className="text-[11px] sm:text-sm text-white/75 shrink-0 tabular-nums whitespace-nowrap">
+              <span className="text-[10px] sm:text-sm text-white/75 shrink-0 tabular-nums whitespace-nowrap">
                 <span className="sm:hidden">S{season}E{episode}</span>
                 <span className="hidden sm:inline">· S{season} · E{episode}</span>
               </span>
             )}
           </div>
 
-          <div className="relative flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="relative flex items-center gap-1 sm:gap-2 shrink-0">
             {mediaType === 'tv' && (
               <button
                 type="button"
@@ -1257,7 +1748,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                   setIsEpisodeDrawerOpen(true);
                 }}
                 aria-label="Episodes"
-                className="min-h-[38px] sm:min-h-[42px] px-2 sm:px-3.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs sm:text-sm font-medium flex items-center gap-1 sm:gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
+                className="min-h-[36px] sm:min-h-[42px] px-2 sm:px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[11px] sm:text-sm font-medium flex items-center gap-1 sm:gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <ListVideo size={14} />
                 <span className="sm:hidden">Eps</span>
@@ -1265,16 +1756,72 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
               </button>
             )}
 
-            {/* Top-Right Server Selector (Server 1, Server 2, Server 3 + Server 1 Streams) */}
+            {/* Dedicated Server 1 Stream / Mirror Switcher Button */}
+            {activeServerId === '1' && streamSources.length > 0 && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setHoverSeek(null);
+                    setActiveMenu((m) => (m === 'streams' ? 'none' : 'streams'));
+                  }}
+                  aria-label="Select Stream Source"
+                  className="min-h-[36px] sm:min-h-[42px] px-2 sm:px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[11px] sm:text-sm font-semibold flex items-center gap-1 sm:gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  <Layers size={13} />
+                  <span className="sm:hidden">Stream</span>
+                  <span className="hidden sm:inline max-w-[140px] truncate">
+                    {streamSources[activeSourceIndex]?.label || 'Stream'}
+                  </span>
+                  <ChevronDown size={13} className={`transition-transform ${activeMenu === 'streams' ? 'rotate-180' : ''}`} />
+                </button>
+
+                {activeMenu === 'streams' && (
+                  <div className="absolute top-[calc(100%+8px)] right-0 w-56 sm:w-64 max-w-[calc(100vw_-_24px)] max-h-[min(48vh,calc(100vh_-_185px))] overflow-y-auto rounded-xl bg-black/95 backdrop-blur-xl border border-white/20 p-1.5 shadow-2xl z-50">
+                    <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-white/60 border-b border-white/10 mb-1">
+                      Server 1 Streams ({streamSources.length})
+                    </div>
+                    {streamSources.map((src, idx) => {
+                      const active = idx === activeSourceIndex;
+                      return (
+                        <button
+                          key={src.id || `${src.label}-${idx}`}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            savePreferredStreamProvider(src.id, src.label);
+                            setActiveMenu('none');
+                            if (idx === activeSourceIndex) return;
+                            switchResumeTimeRef.current = videoRef.current?.currentTime || 0;
+                            setActiveSourceIndex(idx);
+                            showToast(`Switched to ${src.label}`);
+                          }}
+                          className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left text-xs sm:text-sm font-medium transition cursor-pointer ${
+                            active ? 'bg-white text-black font-semibold' : 'text-white/90 hover:bg-white/15'
+                          }`}
+                        >
+                          <span className="truncate">{src.label}</span>
+                          {active && <Check size={14} className="shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Top-Right Server Selector (Server 1, Server 2, Server 3) */}
             <div className="relative">
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
+                  setHoverSeek(null);
                   setActiveMenu((m) => (m === 'server' ? 'none' : 'server'));
                 }}
                 aria-label="Select Server"
-                className="min-h-[38px] sm:min-h-[42px] px-2 sm:px-3.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs sm:text-sm font-semibold flex items-center gap-1 sm:gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
+                className="min-h-[36px] sm:min-h-[42px] px-2 sm:px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[11px] sm:text-sm font-semibold flex items-center gap-1 sm:gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <Server size={13} />
                 <span>
@@ -1284,7 +1831,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
               </button>
 
               {activeMenu === 'server' && (
-                <div className="absolute top-[calc(100%+8px)] right-0 w-60 sm:w-64 max-w-[calc(100vw-24px)] max-h-[70vh] overflow-y-auto rounded-xl bg-black/95 backdrop-blur-xl border border-white/20 p-1.5 shadow-2xl z-50">
+                <div className="absolute top-[calc(100%+8px)] right-0 w-56 sm:w-64 max-w-[calc(100vw_-_24px)] max-h-[min(48vh,calc(100vh_-_185px))] overflow-y-auto rounded-xl bg-black/95 backdrop-blur-xl border border-white/20 p-1.5 shadow-2xl z-50">
                   <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-white/60 border-b border-white/10 mb-1">
                     Servers
                   </div>
@@ -1305,7 +1852,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                             onServerSelect(srv.id);
                           }
                         }}
-                        className={`w-full min-h-[40px] px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left transition cursor-pointer ${
+                        className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left transition cursor-pointer ${
                           isSrvActive ? 'bg-white text-black font-semibold' : 'text-white hover:bg-white/15'
                         }`}
                       >
@@ -1321,45 +1868,14 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                       </button>
                     );
                   })}
-
-                  {activeServerId === '1' && streamSources.length > 0 && (
-                    <>
-                      <div className="px-2.5 pt-2 pb-1 mt-1 text-[11px] font-semibold uppercase tracking-wider text-white/60 border-t border-white/10">
-                        Server 1 Stream
-                      </div>
-                      {streamSources.map((src, idx) => {
-                        const active = idx === activeSourceIndex;
-                        return (
-                          <button
-                            key={src.id || `${src.label}-${idx}`}
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setActiveMenu('none');
-                              if (idx === activeSourceIndex) return;
-                              switchResumeTimeRef.current = videoRef.current?.currentTime || 0;
-                              setActiveSourceIndex(idx);
-                              showToast(`Switched to ${src.label}`);
-                            }}
-                            className={`w-full min-h-[36px] px-2.5 rounded-lg flex items-center justify-between text-xs font-medium transition cursor-pointer ${
-                              active ? 'bg-white/20 text-white font-semibold' : 'text-white/85 hover:bg-white/10'
-                            }`}
-                          >
-                            <span className="truncate">{src.label}</span>
-                            {active && <Check size={13} className="shrink-0" />}
-                          </button>
-                        );
-                      })}
-                    </>
-                  )}
                 </div>
               )}
             </div>
           </div>
         </div>
 
-        {/* Center Transport Row (-10s, Play/Pause, +10s) */}
-        {streamStatus !== 'error' ? (
+        {/* Center Transport Row (-10s, Play/Pause, +10s) - hidden while any popover or drawer is open to prevent overlapping */}
+        {streamStatus !== 'error' && activeMenu === 'none' && !isEpisodeDrawerOpen ? (
           <div
             data-player-ui="true"
             className="flex items-center justify-center gap-6 sm:gap-10 pointer-events-auto"
@@ -1371,9 +1887,9 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                 seekBy(-10);
               }}
               aria-label="Rewind 10 seconds"
-              className="min-w-[46px] min-h-[46px] sm:min-w-[50px] sm:min-h-[50px] p-2.5 rounded-full bg-black/45 hover:bg-white/20 border border-white/20 text-white flex flex-col items-center justify-center transition active:scale-95 cursor-pointer"
+              className="min-w-[44px] min-h-[44px] sm:min-w-[50px] sm:min-h-[50px] p-2.5 rounded-full bg-black/45 hover:bg-white/20 border border-white/20 text-white flex flex-col items-center justify-center transition active:scale-95 cursor-pointer"
             >
-              <RotateCcw size={21} />
+              <RotateCcw size={20} />
             </button>
 
             <button
@@ -1383,9 +1899,9 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                 togglePlayPause();
               }}
               aria-label={isPlaying ? 'Pause' : 'Play'}
-              className="w-13 h-13 sm:w-16 sm:h-16 rounded-full bg-white text-black hover:bg-white/90 flex items-center justify-center shadow-2xl transition active:scale-95 cursor-pointer"
+              className="w-12 h-12 sm:w-16 sm:h-16 rounded-full bg-white text-black hover:bg-white/90 flex items-center justify-center shadow-2xl transition active:scale-95 cursor-pointer"
             >
-              {isPlaying ? <Pause size={24} fill="currentColor" /> : <Play size={24} fill="currentColor" className="ml-0.5" />}
+              {isPlaying ? <Pause size={22} fill="currentColor" /> : <Play size={22} fill="currentColor" className="ml-0.5" />}
             </button>
 
             <button
@@ -1395,9 +1911,9 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                 seekBy(10);
               }}
               aria-label="Forward 10 seconds"
-              className="min-w-[46px] min-h-[46px] sm:min-w-[50px] sm:min-h-[50px] p-2.5 rounded-full bg-black/45 hover:bg-white/20 border border-white/20 text-white flex flex-col items-center justify-center transition active:scale-95 cursor-pointer"
+              className="min-w-[44px] min-h-[44px] sm:min-w-[50px] sm:min-h-[50px] p-2.5 rounded-full bg-black/45 hover:bg-white/20 border border-white/20 text-white flex flex-col items-center justify-center transition active:scale-95 cursor-pointer"
             >
-              <RotateCw size={21} />
+              <RotateCw size={20} />
             </button>
           </div>
         ) : (
@@ -1428,7 +1944,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
               )}
             </div>
 
-            {/* Interactive White Scrubber Bar */}
+            {/* Interactive White Scrubber Bar with Visual Frame Preview */}
             <div
               ref={progressBarRef}
               onPointerDown={handleBarPointerDown}
@@ -1437,14 +1953,65 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
               onPointerLeave={() => setHoverSeek(null)}
               className="group relative w-full h-6 flex items-center cursor-pointer touch-none"
             >
-              {hoverSeek && (
-                <div
-                  className="absolute -top-7 -translate-x-1/2 px-2 py-0.5 rounded bg-black/90 border border-white/20 text-white text-[11px] font-medium tabular-nums pointer-events-none whitespace-nowrap"
-                  style={{ left: `${hoverSeek.leftPct}%` }}
-                >
-                  {formatClock(hoverSeek.time)}
-                </div>
-              )}
+              {hoverSeek && activeMenu === 'none' && (() => {
+                const matchedCue = thumbnailCues.find(
+                  (c) => hoverSeek.time >= c.start && hoverSeek.time <= c.end
+                );
+                return (
+                  <div
+                    className="absolute bottom-[calc(100%+10px)] -translate-x-1/2 w-[152px] sm:w-[164px] rounded-xl overflow-hidden bg-black/95 border border-white/25 shadow-2xl pointer-events-none z-40"
+                    style={{ left: `clamp(82px, ${hoverSeek.leftPct}%, calc(100% - 82px))` }}
+                  >
+                    <div className="relative w-full h-[86px] sm:h-[92px] bg-neutral-900 overflow-hidden flex items-center justify-center">
+                      {matchedCue ? (
+                        matchedCue.w && matchedCue.h ? (
+                          <div
+                            className="relative overflow-hidden"
+                            style={{
+                              width: `${matchedCue.w}px`,
+                              height: `${matchedCue.h}px`,
+                              transform: `scale(${164 / matchedCue.w}, ${92 / matchedCue.h})`,
+                              transformOrigin: 'top left',
+                            }}
+                          >
+                            <img
+                              src={matchedCue.url}
+                              alt="Preview frame"
+                              referrerPolicy="no-referrer"
+                              style={{
+                                maxWidth: 'none',
+                                width: 'auto',
+                                height: 'auto',
+                                transform: `translate(-${matchedCue.x || 0}px, -${matchedCue.y || 0}px)`,
+                              }}
+                            />
+                          </div>
+                        ) : (
+                          <img
+                            src={matchedCue.url}
+                            alt="Preview frame"
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        )
+                      ) : previewThumbUrl ? (
+                        <img
+                          src={previewThumbUrl}
+                          alt="Preview frame"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div className="w-full h-full bg-gradient-to-br from-neutral-800 via-neutral-900 to-black flex items-center justify-center">
+                          <Play size={18} className="text-white/40" />
+                        </div>
+                      )}
+                    </div>
+                    <div className="py-1 text-center text-[11px] font-semibold text-white tabular-nums bg-black/95 border-t border-white/10">
+                      {formatClock(hoverSeek.time)}
+                    </div>
+                  </div>
+                );
+              })()}
               <div className="relative w-full h-1.5 group-hover:h-2 transition-all rounded-full bg-white/25 overflow-hidden">
                 <div
                   className="absolute inset-y-0 left-0 bg-white/40 rounded-full"
@@ -1463,7 +2030,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
             {/* Control Buttons Row */}
             <div className="flex items-center justify-between gap-1 sm:gap-2">
-              {/* Left Cluster: Play, -10s, +10s, Volume, Desktop Time */}
+              {/* Left Cluster: Play, Volume (+ desktop slider), Tabular Timecode */}
               <div className="flex items-center gap-0.5 sm:gap-1.5 min-w-0">
                 <button
                   type="button"
@@ -1472,24 +2039,6 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                   className="min-w-[40px] min-h-[40px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-lg text-white hover:bg-white/15 transition cursor-pointer shrink-0"
                 >
                   {isPlaying ? <Pause size={19} fill="currentColor" /> : <Play size={19} fill="currentColor" />}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => seekBy(-10)}
-                  aria-label="Back 10 seconds"
-                  className="hidden sm:flex min-w-[40px] min-h-[40px] items-center justify-center rounded-lg text-white hover:bg-white/15 transition cursor-pointer shrink-0"
-                >
-                  <RotateCcw size={18} />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => seekBy(10)}
-                  aria-label="Forward 10 seconds"
-                  className="hidden sm:flex min-w-[40px] min-h-[40px] items-center justify-center rounded-lg text-white hover:bg-white/15 transition cursor-pointer shrink-0"
-                >
-                  <RotateCw size={18} />
                 </button>
 
                 {/* Volume Control */}
@@ -1510,11 +2059,11 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                     value={isMuted ? 0 : volume}
                     onChange={(e) => handleVolumeChange(Number(e.target.value))}
                     aria-label="Volume"
-                    className="hidden md:block w-20 accent-white cursor-pointer h-1.5"
+                    className="hidden lg:block w-20 accent-white cursor-pointer h-1.5"
                   />
                 </div>
 
-                {/* Desktop Tabular Timecode */}
+                {/* Desktop & Tablet Tabular Timecode */}
                 <div className="hidden sm:flex items-center text-xs sm:text-sm font-medium text-white tabular-nums whitespace-nowrap pl-1">
                   <span>{formatClock(currentTime)}</span>
                   <span className="text-white/60 mx-1">/</span>
@@ -1522,23 +2071,47 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                 </div>
               </div>
 
-              {/* Right Cluster: Audio/CC, Speed + Video Quality side-by-side, Fullscreen */}
+              {/* Right Cluster: Separate Audio, CC, Speed, Quality, Fullscreen */}
               <div className="relative flex items-center gap-0.5 sm:gap-1.5 shrink-0">
-                {/* Audio & Subtitles */}
+                {/* Separate Audio Track Button */}
                 <button
                   type="button"
-                  onClick={() => setActiveMenu((m) => (m === 'tracks' ? 'none' : 'tracks'))}
-                  aria-label="Audio and Subtitles"
-                  className="min-w-[40px] min-h-[40px] sm:min-h-[44px] px-2 sm:px-2.5 rounded-lg text-white hover:bg-white/15 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0"
+                  onClick={() => {
+                    setHoverSeek(null);
+                    setActiveMenu((m) => (m === 'audio' ? 'none' : 'audio'));
+                  }}
+                  aria-label="Audio Language"
+                  className={`min-w-[40px] min-h-[40px] sm:min-h-[44px] px-2 sm:px-2.5 rounded-lg text-white hover:bg-white/15 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
+                    activeMenu === 'audio' ? 'bg-white/20' : ''
+                  }`}
+                >
+                  <AudioLines size={17} />
+                  <span className="hidden sm:inline">Audio</span>
+                </button>
+
+                {/* Separate Subtitles Button */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHoverSeek(null);
+                    setActiveMenu((m) => (m === 'subtitles' ? 'none' : 'subtitles'));
+                  }}
+                  aria-label="Subtitles"
+                  className={`min-w-[40px] min-h-[40px] sm:min-h-[44px] px-2 sm:px-2.5 rounded-lg text-white hover:bg-white/15 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
+                    activeMenu === 'subtitles' || selectedSubtitleId !== 'off' ? 'bg-white/20' : ''
+                  }`}
                 >
                   <Captions size={18} />
-                  <span className="hidden md:inline">Audio / CC</span>
+                  <span className="hidden sm:inline">CC</span>
                 </button>
 
                 {/* Speed Selector (always placed right next to Video Quality) */}
                 <button
                   type="button"
-                  onClick={() => setActiveMenu((m) => (m === 'speed' ? 'none' : 'speed'))}
+                  onClick={() => {
+                    setHoverSeek(null);
+                    setActiveMenu((m) => (m === 'speed' ? 'none' : 'speed'));
+                  }}
                   aria-label="Playback speed"
                   className="min-w-[44px] min-h-[40px] sm:min-h-[44px] px-2 sm:px-2.5 rounded-lg text-white hover:bg-white/15 flex items-center justify-center gap-1 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0"
                 >
@@ -1549,7 +2122,10 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                 {/* Video Quality Selector (directly beside Speed) */}
                 <button
                   type="button"
-                  onClick={() => setActiveMenu((m) => (m === 'quality' ? 'none' : 'quality'))}
+                  onClick={() => {
+                    setHoverSeek(null);
+                    setActiveMenu((m) => (m === 'quality' ? 'none' : 'quality'));
+                  }}
                   aria-label="Video quality"
                   className="min-w-[40px] min-h-[40px] sm:min-h-[44px] px-2 sm:px-2.5 rounded-lg text-white hover:bg-white/15 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0"
                 >
@@ -1569,7 +2145,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
                 {/* POPOVER: Playback Speed */}
                 {activeMenu === 'speed' && (
-                  <div className="absolute bottom-[calc(100%+10px)] right-0 w-44 max-w-[calc(100vw-24px)] max-h-[55vh] overflow-y-auto rounded-xl bg-black/95 backdrop-blur-xl border border-white/15 p-1.5 shadow-2xl z-50">
+                  <div className="absolute bottom-[calc(100%+10px)] right-0 w-44 max-w-[calc(100vw_-_24px)] max-h-[min(50vh,calc(100vh_-_185px))] overflow-y-auto rounded-xl bg-black/95 backdrop-blur-xl border border-white/15 p-1.5 shadow-2xl z-50">
                     <div className="px-2.5 py-1.5 text-xs font-semibold text-white/70 border-b border-white/10 mb-1">
                       Playback Speed
                     </div>
@@ -1580,7 +2156,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                           key={rate}
                           type="button"
                           onClick={() => handleSelectSpeed(rate)}
-                          className={`w-full min-h-[38px] px-2.5 rounded-lg flex items-center justify-between text-xs sm:text-sm font-medium transition cursor-pointer ${
+                          className={`w-full min-h-[36px] px-2.5 rounded-lg flex items-center justify-between text-xs sm:text-sm font-medium transition cursor-pointer ${
                             active ? 'bg-white text-black font-semibold' : 'text-white hover:bg-white/15'
                           }`}
                         >
@@ -1594,7 +2170,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
                 {/* POPOVER: Quality */}
                 {activeMenu === 'quality' && (
-                  <div className="absolute bottom-[calc(100%+10px)] right-0 w-48 max-w-[calc(100vw-24px)] max-h-[55vh] overflow-y-auto rounded-xl bg-black/95 backdrop-blur-xl border border-white/15 p-1.5 shadow-2xl z-50">
+                  <div className="absolute bottom-[calc(100%+10px)] right-0 w-48 max-w-[calc(100vw_-_24px)] max-h-[min(50vh,calc(100vh_-_185px))] overflow-y-auto rounded-xl bg-black/95 backdrop-blur-xl border border-white/15 p-1.5 shadow-2xl z-50">
                     <div className="px-2.5 py-1.5 text-xs font-semibold text-white/70 border-b border-white/10 mb-1">
                       Video Quality
                     </div>
@@ -1605,7 +2181,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                           key={`${lvl.index}-${lvl.label}`}
                           type="button"
                           onClick={() => handleSelectQuality(lvl.index, lvl.label)}
-                          className={`w-full min-h-[38px] px-2.5 rounded-lg flex items-center justify-between text-xs sm:text-sm font-medium transition cursor-pointer ${
+                          className={`w-full min-h-[36px] px-2.5 rounded-lg flex items-center justify-between text-xs sm:text-sm font-medium transition cursor-pointer ${
                             active ? 'bg-white text-black font-semibold' : 'text-white hover:bg-white/15'
                           }`}
                         >
@@ -1617,101 +2193,83 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                   </div>
                 )}
 
-                {/* POPOVER: Audio & Subtitles */}
-                {activeMenu === 'tracks' && (
-                  <div className="absolute bottom-[calc(100%+10px)] right-0 w-64 sm:w-72 max-w-[calc(100vw-24px)] max-h-[58vh] overflow-y-auto rounded-xl bg-black/95 backdrop-blur-xl border border-white/15 p-2 shadow-2xl z-50">
-                    <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-white/10 mb-2">
-                      <button
-                        type="button"
-                        onClick={() => setTracksTab('subtitles')}
-                        className={`min-h-[36px] rounded-md text-xs font-semibold transition cursor-pointer ${
-                          tracksTab === 'subtitles'
-                            ? 'bg-white text-black'
-                            : 'text-white/80 hover:text-white'
-                        }`}
-                      >
-                        Subtitles ({allSubtitles.length})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setTracksTab('audio')}
-                        className={`min-h-[36px] rounded-md text-xs font-semibold transition cursor-pointer ${
-                          tracksTab === 'audio'
-                            ? 'bg-white text-black'
-                            : 'text-white/80 hover:text-white'
-                        }`}
-                      >
-                        Audio ({audioTracks.length || 1})
-                      </button>
+                {/* POPOVER: Separate Audio Tracks */}
+                {activeMenu === 'audio' && (
+                  <div className="absolute bottom-[calc(100%+10px)] right-0 w-56 sm:w-64 max-w-[calc(100vw_-_24px)] max-h-[min(50vh,calc(100vh_-_185px))] overflow-y-auto rounded-xl bg-black/95 backdrop-blur-xl border border-white/15 p-1.5 shadow-2xl z-50">
+                    <div className="px-2.5 py-1.5 text-xs font-semibold text-white/70 border-b border-white/10 mb-1">
+                      Audio Language ({audioTracks.length || 1})
                     </div>
+                    <div className="space-y-1">
+                      {audioTracks.length > 0 ? (
+                        audioTracks.map((aud) => {
+                          const active = selectedAudioIndex === aud.index;
+                          return (
+                            <button
+                              key={`${aud.index}-${aud.label}`}
+                              type="button"
+                              onClick={() => handleSelectAudio(aud.index, aud.label)}
+                              className={`w-full min-h-[36px] px-2.5 rounded-lg flex items-center justify-between text-xs sm:text-sm font-medium transition cursor-pointer ${
+                                active
+                                  ? 'bg-white text-black font-semibold'
+                                  : 'text-white hover:bg-white/15'
+                              }`}
+                            >
+                              <span className="truncate">{aud.label}</span>
+                              {active && <Check size={14} />}
+                            </button>
+                          );
+                        })
+                      ) : (
+                        <div className="px-2.5 py-2.5 rounded-lg bg-white text-black text-xs sm:text-sm font-semibold flex items-center justify-between">
+                          <span>Default Audio</span>
+                          <Check size={14} />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
 
-                    <div className="max-h-56 overflow-y-auto space-y-1">
-                      {tracksTab === 'subtitles' ? (
-                        <>
+                {/* POPOVER: Separate Subtitles */}
+                {activeMenu === 'subtitles' && (
+                  <div className="absolute bottom-[calc(100%+10px)] right-0 w-56 sm:w-64 max-w-[calc(100vw_-_24px)] max-h-[min(50vh,calc(100vh_-_185px))] overflow-y-auto rounded-xl bg-black/95 backdrop-blur-xl border border-white/15 p-1.5 shadow-2xl z-50">
+                    <div className="px-2.5 py-1.5 text-xs font-semibold text-white/70 border-b border-white/10 mb-1">
+                      Subtitles ({allSubtitles.length})
+                    </div>
+                    <div className="space-y-1">
+                      <button
+                        type="button"
+                        onClick={() => handleSelectSubtitle('off', 'Off')}
+                        className={`w-full min-h-[36px] px-2.5 rounded-lg flex items-center justify-between text-xs sm:text-sm font-medium transition cursor-pointer ${
+                          selectedSubtitleId === 'off'
+                            ? 'bg-white text-black font-semibold'
+                            : 'text-white hover:bg-white/15'
+                        }`}
+                      >
+                        <span>Off</span>
+                        {selectedSubtitleId === 'off' && <Check size={14} />}
+                      </button>
+                      {allSubtitles.map((sub) => {
+                        const active = selectedSubtitleId === sub.id;
+                        return (
                           <button
+                            key={sub.id}
                             type="button"
-                            onClick={() => handleSelectSubtitle('off', 'Off')}
-                            className={`w-full min-h-[38px] px-2.5 rounded-lg flex items-center justify-between text-xs sm:text-sm font-medium transition cursor-pointer ${
-                              selectedSubtitleId === 'off'
+                            onClick={() => handleSelectSubtitle(sub.id, sub.label)}
+                            className={`w-full min-h-[36px] px-2.5 rounded-lg flex items-center justify-between text-xs sm:text-sm font-medium transition cursor-pointer ${
+                              active
                                 ? 'bg-white text-black font-semibold'
                                 : 'text-white hover:bg-white/15'
                             }`}
                           >
-                            <span>Off</span>
-                            {selectedSubtitleId === 'off' && <Check size={14} />}
+                            <span className="truncate">{sub.label}</span>
+                            {active && <Check size={14} />}
                           </button>
-                          {allSubtitles.map((sub) => {
-                            const active = selectedSubtitleId === sub.id;
-                            return (
-                              <button
-                                key={sub.id}
-                                type="button"
-                                onClick={() => handleSelectSubtitle(sub.id, sub.label)}
-                                className={`w-full min-h-[38px] px-2.5 rounded-lg flex items-center justify-between text-xs sm:text-sm font-medium transition cursor-pointer ${
-                                  active
-                                    ? 'bg-white text-black font-semibold'
-                                    : 'text-white hover:bg-white/15'
-                                }`}
-                              >
-                                <span className="truncate">{sub.label}</span>
-                                {active && <Check size={14} />}
-                              </button>
-                            );
-                          })}
-                          {allSubtitles.length === 0 && (
-                            <p className="px-2.5 py-2 text-xs text-white/60">
-                              No subtitle tracks detected for this stream.
-                            </p>
-                          )}
-                        </>
-                      ) : (
-                        <>
-                          {audioTracks.length > 0 ? (
-                            audioTracks.map((aud) => {
-                              const active = selectedAudioIndex === aud.index;
-                              return (
-                                <button
-                                  key={`${aud.index}-${aud.label}`}
-                                  type="button"
-                                  onClick={() => handleSelectAudio(aud.index, aud.label)}
-                                  className={`w-full min-h-[38px] px-2.5 rounded-lg flex items-center justify-between text-xs sm:text-sm font-medium transition cursor-pointer ${
-                                    active
-                                      ? 'bg-white text-black font-semibold'
-                                      : 'text-white hover:bg-white/15'
-                                  }`}
-                                >
-                                  <span className="truncate">{aud.label}</span>
-                                  {active && <Check size={14} />}
-                                </button>
-                              );
-                            })
-                          ) : (
-                            <div className="px-2.5 py-2.5 rounded-lg bg-white text-black text-xs sm:text-sm font-semibold flex items-center justify-between">
-                              <span>Default Audio</span>
-                              <Check size={14} />
-                            </div>
-                          )}
-                        </>
+                        );
+                      })}
+                      {allSubtitles.length === 0 && (
+                        <p className="px-2.5 py-2 text-xs text-white/60">
+                          No subtitle tracks detected for this stream.
+                        </p>
                       )}
                     </div>
                   </div>
