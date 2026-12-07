@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Clock, ExternalLink, ShieldCheck } from 'lucide-react';
+import { Clock, ExternalLink, ShieldCheck, X } from 'lucide-react';
 import {
+  dismissAdFreePopup,
   getRemainingAdFreeMs,
   getSafeSmartlinkUrl,
   grantFiveHourAdFreePass,
@@ -82,6 +83,12 @@ export const AdFreeSmartlinkModal: React.FC = () => {
     setUnlockDeadline(Date.now() + POST_CLICK_WAIT_MS);
   };
 
+  const handleDismiss = () => {
+    dismissAdFreePopup();
+    setIsVisible(false);
+    setUnlockDeadline(null);
+  };
+
   if (!isVisible || isDirectPlayerRoute()) return null;
 
   const isWaitingUnlock = unlockDeadline !== null;
@@ -91,10 +98,22 @@ export const AdFreeSmartlinkModal: React.FC = () => {
       role="dialog"
       aria-modal="true"
       aria-labelledby="ad-free-popup-title"
+      onClick={handleDismiss}
       className="fixed inset-0 z-[135] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
     >
-      <div className="relative w-full max-w-[390px] rounded-2xl bg-[#0e0e14] border border-white/15 p-5 sm:p-6 shadow-[0_24px_64px_rgba(0,0,0,0.9),0_0_32px_rgba(229,9,20,0.16)] overflow-hidden">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-full max-w-[390px] rounded-2xl bg-[#0e0e14] border border-white/15 p-5 sm:p-6 shadow-[0_24px_64px_rgba(0,0,0,0.9),0_0_32px_rgba(229,9,20,0.16)] overflow-hidden"
+      >
         <div className="absolute -top-16 -right-16 w-40 h-40 bg-[#e50914]/15 rounded-full blur-3xl pointer-events-none" />
+        <button
+          type="button"
+          onClick={handleDismiss}
+          aria-label="Close popup"
+          className="absolute top-3.5 right-3.5 z-10 w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-neutral-300 hover:text-white flex items-center justify-center transition cursor-pointer"
+        >
+          <X size={16} />
+        </button>
 
         <div className="relative flex items-center gap-3 mb-4">
           <div

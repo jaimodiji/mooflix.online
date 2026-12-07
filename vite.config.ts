@@ -16,7 +16,7 @@ export default defineConfig(({ mode }) => {
         react(),
         tailwindcss(),
         VitePWA({
-          registerType: 'autoUpdate',
+          registerType: 'prompt',
           includeAssets: ['favicon.svg', 'apple-touch-icon.png', 'robots.txt'],
           manifest: {
             id: '/',
@@ -51,7 +51,10 @@ export default defineConfig(({ mode }) => {
             ],
           },
           workbox: {
-            globPatterns: ['favicon.svg', 'manifest.webmanifest', 'assets/index-*.{js,css}', 'assets/vendor-*.js'],
+            cleanupOutdatedCaches: true,
+            skipWaiting: false,
+            clientsClaim: false,
+            globPatterns: ['favicon.svg', 'manifest.webmanifest'],
             navigateFallback: null,
             navigateFallbackDenylist: [
               /^\/api\//,
@@ -64,18 +67,6 @@ export default defineConfig(({ mode }) => {
               /^\/player\//,
             ],
             runtimeCaching: [
-              {
-                urlPattern: ({ request }) => request.mode === 'navigate',
-                handler: 'NetworkFirst',
-                options: {
-                  cacheName: 'html-navigation-cache',
-                  networkTimeoutSeconds: 3,
-                  expiration: {
-                    maxEntries: 10,
-                    maxAgeSeconds: 60 * 60,
-                  },
-                },
-              },
               {
                 urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
                 handler: 'CacheFirst',

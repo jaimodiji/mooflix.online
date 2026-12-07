@@ -13,6 +13,7 @@ import {
   handleCustomPlayerStreamResolve,
   handleCustomPlayerProxy,
   handleCustomPlayerSubtitles,
+  getNxshaPayloadKey,
 } from "./server/customPlayerStream.ts";
 import { Readable } from "node:stream";
 
@@ -975,23 +976,31 @@ app.get("/api/ppv/vods/:id", async (req, res) => {
   }
 });
 
-// Proxy for JW Player & Clappr bundles from upstream sports CDN
-app.get(["/js/bundle-jw.js", "/js/bundle.js"], async (req, res) => {
+// Proxy for JW Player, Clappr & WASM anti-bot bundles from upstream sports CDN
+app.get(["/js/bundle-jw.js", "/js/bundle.js", /^\/js\/wasm\/.+$/], async (req, res) => {
   try {
     const upstreamUrl = `https://taifood-blog.asia${req.path}`;
-    const upstreamRes = await fetch(upstreamUrl, {
+    const defaultUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+    const incomingUa = (req.headers["user-agent"] as string) || "";
+    const ua = incomingUa.includes("Mozilla/") ? incomingUa : defaultUA;
+    const upstreamRes = await fetchWithTimeout(upstreamUrl, {
       headers: {
-        "User-Agent": (req.headers["user-agent"] as string) || "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "User-Agent": ua,
         "Referer": "https://taifood-blog.asia/",
       },
-    });
+    }, 6500);
     if (!upstreamRes.ok) {
       return res.status(404).send("/* Bundle not found upstream */");
     }
-    const js = await upstreamRes.text();
-    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    const isWasm = req.path.endsWith(".wasm");
+    const contentType = isWasm
+      ? "application/wasm"
+      : upstreamRes.headers.get("content-type") || "application/javascript; charset=utf-8";
+    res.setHeader("Content-Type", contentType);
     res.setHeader("Cache-Control", "public, max-age=86400");
-    return res.send(js);
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    const buf = Buffer.from(await upstreamRes.arrayBuffer());
+    return res.send(buf);
   } catch (err: any) {
     console.error("Bundle proxy error:", err);
     return res.status(502).send("/* Failed to load bundle */");
@@ -1010,8 +1019,9 @@ app.get(["/js/xk7m9p2.js", "/js/adgeo.js", "/js/hls.min.js", "/js/p2pml.min.js"]
         headers: {
           "User-Agent": ua,
           "Referer": `${originHost}/`,
+          "Origin": originHost,
         },
-      }, 4500);
+      }, 6500);
       if (upstreamRes.ok) {
         const contentType = upstreamRes.headers.get("content-type") || "application/javascript";
         res.setHeader("Content-Type", contentType);
@@ -1035,8 +1045,9 @@ app.use("/player", async (req, res) => {
         headers: {
           "User-Agent": ua,
           "Referer": `${originHost}/`,
+          "Origin": originHost,
         },
-      }, 4500);
+      }, 7500);
       if (upstreamRes.ok) {
         const contentType = upstreamRes.headers.get("content-type") || "text/html; charset=utf-8";
         res.setHeader("Content-Type", contentType);
@@ -1100,7 +1111,131 @@ const getEffectiveRefererServer = (targetUrl: URL, explicitRef?: string): string
   return `${targetUrl.origin}/`;
 };
 
-app.get("/api/stream-proxy", async (req, res) => {
+const sanitizeSportsUaServer = (incomingUa?: string): string => {
+  const defaultUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+  if (incomingUa && incomingUa.includes("Mozilla/") && !/HeadlessChrome|PhantomJS|Puppeteer/i.test(incomingUa)) {
+    return incomingUa;
+  }
+  return defaultUA;
+};
+
+const sportsHlsCache = new Map<string, { payload: any; time: number }>();
+
+app.get("/api/sports-hls", async (req, res) => {
+  const rawId = ((req.query.id as string) || "").trim();
+  if (!rawId || !/^[a-zA-Z0-9._:-]{1,120}$/.test(rawId)) {
+    return res.status(400).json({ success: false, error: "Invalid stream id" });
+  }
+
+  const cached = sportsHlsCache.get(rawId);
+  if (cached && Date.now() - cached.time < 45000) {
+    res.setHeader("Cache-Control", "public, max-age=30");
+    return res.json(cached.payload);
+  }
+
+  try {
+    const ua = sanitizeSportsUaServer(req.headers["user-agent"] as string);
+    const embedUrl = `https://ondemand.st/embed/?id=${encodeURIComponent(rawId)}`;
+    const htmlRes = await fetchWithTimeout(
+      embedUrl,
+      { headers: { "User-Agent": ua, Accept: "text/html,application/xhtml+xml,*/*;q=0.8" }, redirect: "follow" },
+      5500
+    );
+    if (!htmlRes.ok) {
+      return res.json({ success: false, streams: [] });
+    }
+    const html = await htmlRes.text();
+    const dtk = html.match(/name=["']dtk["']\s+content=["']([^"']+)["']/i)?.[1];
+    if (!dtk) {
+      return res.json({ success: false, streams: [] });
+    }
+
+    const extractRes = await fetchWithTimeout(
+      `https://ondemand.st/papi/extract-url/${encodeURIComponent(rawId)}?dtk=${encodeURIComponent(dtk)}`,
+      {
+        headers: {
+          "User-Agent": ua,
+          Referer: embedUrl,
+          Accept: "application/json",
+        },
+        redirect: "follow",
+      },
+      5500
+    );
+    if (!extractRes.ok) {
+      return res.json({ success: false, streams: [] });
+    }
+    const data: any = await extractRes.json();
+    const hlsFeeds: Array<{ id: string; label: string; url: string; hd: boolean }> = [];
+    const seen = new Set<string>();
+    const addHls = (rawUrl: unknown, label: string, hd = true) => {
+      if (typeof rawUrl !== "string") return;
+      const clean = rawUrl.trim();
+      if (!isSafeExternalHttpUrlServer(clean) || seen.has(clean)) return;
+      seen.add(clean);
+      hlsFeeds.push({
+        id: `sports-hls-${hlsFeeds.length + 1}`,
+        label,
+        url: `/api/stream-proxy?url=${encodeURIComponent(clean)}&ref=${encodeURIComponent("https://ondemand.st/")}`,
+        hd,
+      });
+    };
+
+    if (data?.hlsUrl) addHls(data.hlsUrl, "Live HD (Direct HLS)", true);
+    if (Array.isArray(data?.hdStreams)) {
+      data.hdStreams.forEach((s: any, idx: number) =>
+        addHls(typeof s === "string" ? s : s?.url || s?.hlsUrl || s?.streamUrl, `HD Feed ${idx + 1}`, true)
+      );
+    }
+    if (Array.isArray(data?.sdStreams)) {
+      data.sdStreams.forEach((s: any, idx: number) =>
+        addHls(typeof s === "string" ? s : s?.url || s?.hlsUrl || s?.streamUrl, `SD Feed ${idx + 1}`, false)
+      );
+    }
+    if (data?.sdUrl) addHls(data.sdUrl, "SD Feed", false);
+
+    let fallbackEmbedUrl: string | null = null;
+    if (typeof data?.embedUrl === "string") {
+      let rawEmbed = data.embedUrl.trim();
+      if (rawEmbed.startsWith("enc:")) {
+        try {
+          rawEmbed = Buffer.from(rawEmbed.slice(4), "base64").toString("utf8").split("").reverse().join("");
+        } catch {
+          rawEmbed = "";
+        }
+      }
+      if (isSafeExternalHttpUrlServer(rawEmbed)) {
+        fallbackEmbedUrl = rawEmbed;
+      }
+    }
+
+    const payload = {
+      success: hlsFeeds.length > 0,
+      streams: hlsFeeds,
+      fallbackEmbedUrl,
+    };
+    if (hlsFeeds.length > 0) {
+      if (sportsHlsCache.size > 200) {
+        const oldest = sportsHlsCache.keys().next().value;
+        if (oldest) sportsHlsCache.delete(oldest);
+      }
+      sportsHlsCache.set(rawId, { payload, time: Date.now() });
+    }
+    res.setHeader("Cache-Control", "public, max-age=30");
+    return res.json(payload);
+  } catch {
+    return res.json({ success: false, streams: [] });
+  }
+});
+
+app.all("/api/stream-proxy", async (req, res) => {
+  if (req.method === "OPTIONS") {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-DTK, Accept");
+    return res.status(204).end();
+  }
+
   const targetRaw = ((req.query.url as string) || "").trim();
   const explicitRef = ((req.query.ref as string) || "").trim();
   if (!isSafeExternalHttpUrlServer(targetRaw)) {
@@ -1110,9 +1245,7 @@ app.get("/api/stream-proxy", async (req, res) => {
   try {
     const targetUrl = new URL(targetRaw);
     const referer = getEffectiveRefererServer(targetUrl, explicitRef);
-    const defaultUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
-    const incomingUa = (req.headers["user-agent"] as string) || "";
-    const ua = incomingUa.includes("Mozilla/") ? incomingUa : defaultUA;
+    const ua = sanitizeSportsUaServer(req.headers["user-agent"] as string);
 
     const headers: Record<string, string> = {
       "User-Agent": ua,
@@ -1121,19 +1254,83 @@ app.get("/api/stream-proxy", async (req, res) => {
     };
     if (targetUrl.hostname.includes("damitv.st") || targetUrl.hostname.includes("ondemand.st")) {
       headers.Origin = "https://ondemand.st";
+    } else if (targetUrl.hostname.includes("taifood-blog.asia") || targetUrl.hostname.includes("ppv.st")) {
+      headers.Origin = "https://taifood-blog.asia";
     }
     const dtkHeader = req.headers["x-dtk"] as string | undefined;
     if (dtkHeader) headers["X-DTK"] = dtkHeader;
+    const reqContentType = req.headers["content-type"] as string | undefined;
+    if (reqContentType && req.method !== "GET" && req.method !== "HEAD") {
+      headers["Content-Type"] = reqContentType;
+    }
 
-    const upstreamRes = await fetchWithTimeout(targetRaw, { headers, redirect: "follow" }, 7500);
+    const reqBody =
+      req.method !== "GET" && req.method !== "HEAD" && req.body !== undefined
+        ? typeof req.body === "string"
+          ? req.body
+          : JSON.stringify(req.body)
+        : undefined;
+
+    let currentUrl = targetRaw;
+    let currentMethod = req.method;
+    let currentHeaders: Record<string, string> = { ...headers };
+    let upstreamRes: globalThis.Response | null = null;
+
+    for (let hop = 0; hop < 5; hop++) {
+      if (!isSafeExternalHttpUrlServer(currentUrl)) {
+        return res.status(403).send("Blocked unsafe URL");
+      }
+      const hopRes = await fetchWithTimeout(
+        currentUrl,
+        {
+          method: currentMethod,
+          headers: currentHeaders,
+          body: currentMethod !== "GET" && currentMethod !== "HEAD" ? reqBody : undefined,
+          redirect: "manual",
+        },
+        7500
+      );
+      if (hopRes.status >= 300 && hopRes.status < 400) {
+        const location = hopRes.headers.get("location");
+        hopRes.body?.cancel().catch(() => {});
+        if (!location) {
+          upstreamRes = hopRes;
+          break;
+        }
+        const nextUrl = new URL(location, currentUrl).toString();
+        if (!isSafeExternalHttpUrlServer(nextUrl)) {
+          return res.status(403).send("Blocked unsafe redirect");
+        }
+        if (new URL(nextUrl).hostname !== new URL(currentUrl).hostname) {
+          // Do not forward referer/origin/dtk cookies across third-party segment CDNs (e.g. tiktokcdn)
+          currentHeaders = {
+            "User-Agent": ua,
+            Accept: "*/*",
+          };
+        }
+        if (hopRes.status === 301 || hopRes.status === 302 || hopRes.status === 303) {
+          currentMethod = "GET";
+        }
+        currentUrl = nextUrl;
+        continue;
+      }
+      upstreamRes = hopRes;
+      break;
+    }
+
+    if (!upstreamRes) {
+      return res.status(502).send("Stream proxy redirect limit");
+    }
+
+    const finalTargetUrl = new URL(currentUrl);
     const contentType = (upstreamRes.headers.get("content-type") || "application/octet-stream").toLowerCase();
-    const isPlaylist = contentType.includes("mpegurl") || targetUrl.pathname.toLowerCase().endsWith(".m3u8");
+    const isPlaylist = contentType.includes("mpegurl") || finalTargetUrl.pathname.toLowerCase().endsWith(".m3u8");
 
     res.setHeader("Access-Control-Allow-Origin", "*");
 
     if (isPlaylist && upstreamRes.ok) {
       const playlistText = await upstreamRes.text();
-      const basePlaylistUrl = upstreamRes.url || targetRaw;
+      const basePlaylistUrl = upstreamRes.url || currentUrl;
       const rewritten = playlistText
         .split(/\r?\n/)
         .map((line) => {
@@ -1143,6 +1340,7 @@ app.get("/api/stream-proxy", async (req, res) => {
             return line.replace(/URI="([^"]+)"/gi, (_m, uri) => {
               try {
                 const abs = new URL(uri, basePlaylistUrl).toString();
+                if (!isSafeExternalHttpUrlServer(abs)) return `URI="${uri}"`;
                 return `URI="/api/stream-proxy?url=${encodeURIComponent(abs)}&ref=${encodeURIComponent(referer)}"`;
               } catch {
                 return `URI="${uri}"`;
@@ -1151,6 +1349,7 @@ app.get("/api/stream-proxy", async (req, res) => {
           }
           try {
             const abs = new URL(trimmed, basePlaylistUrl).toString();
+            if (!isSafeExternalHttpUrlServer(abs)) return line;
             return `/api/stream-proxy?url=${encodeURIComponent(abs)}&ref=${encodeURIComponent(referer)}`;
           } catch {
             return line;
@@ -1163,11 +1362,29 @@ app.get("/api/stream-proxy", async (req, res) => {
       return res.status(upstreamRes.status).send(rewritten);
     }
 
-    const buf = Buffer.from(await upstreamRes.arrayBuffer());
     const isStaticAsset = /\.(js|css|woff2?|png|jpg|svg)(\?|$)/i.test(targetUrl.pathname);
     res.setHeader("Content-Type", upstreamRes.headers.get("content-type") || "application/octet-stream");
     res.setHeader("Cache-Control", isStaticAsset ? "public, max-age=3600" : "no-cache");
-    return res.status(upstreamRes.status).send(buf);
+    const contentLen = upstreamRes.headers.get("content-length");
+    if (contentLen) res.setHeader("Content-Length", contentLen);
+    res.status(upstreamRes.status);
+
+    if (upstreamRes.body && typeof Readable.fromWeb === "function") {
+      const nodeStream = Readable.fromWeb(upstreamRes.body as any);
+      res.on("close", () => {
+        try {
+          nodeStream.destroy();
+        } catch {}
+      });
+      nodeStream.on("error", () => {
+        if (!res.headersSent) res.status(502);
+        res.end();
+      });
+      return nodeStream.pipe(res);
+    }
+
+    const buf = Buffer.from(await upstreamRes.arrayBuffer());
+    return res.send(buf);
   } catch {
     return res.status(504).send("Stream proxy timeout");
   }
@@ -1192,9 +1409,7 @@ app.get(["/api/clean-stream", "/api/sports-embed"], async (req, res) => {
     const targetUrl = new URL(embedUrl);
     const hostLower = targetUrl.hostname.toLowerCase();
     const isDamitvOrOndemand = hostLower.includes("damitv.st") || hostLower.includes("ondemand.st");
-    const defaultUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
-    const incomingUa = (req.headers["user-agent"] as string) || "";
-    const ua = incomingUa.includes("Mozilla/") ? incomingUa : defaultUA;
+    const ua = sanitizeSportsUaServer(req.headers["user-agent"] as string);
     const referer = getEffectiveRefererServer(targetUrl);
 
     const upstreamRes = await fetchWithTimeout(embedUrl, {
@@ -1256,9 +1471,10 @@ app.get(["/api/clean-stream", "/api/sports-embed"], async (req, res) => {
     html = html.replace(/showSandboxWarningOverlay\(\)\s*\{/g, "showSandboxWarningOverlay(){return;");
     html = html.replace(/#be\(\)\s*\{const e=document\.createElement\("div"\);e\.id="sbxwo"/g, "#be(){return;const e=document.createElement(\"div\");e.id=\"sbxwo\"");
 
-    if (isDamitvOrOndemand || hostLower.includes("shoewiki.click") || hostLower.includes("ehgembxe.cfd")) {
+    const isTaifood = hostLower.includes("taifood-blog.asia") || hostLower.includes("ppv.st");
+    if (isDamitvOrOndemand || isTaifood || hostLower.includes("shoewiki.click") || hostLower.includes("ehgembxe.cfd")) {
       html = html.replace(
-        /(<(?:script|link)\b[^>]*?\b(?:src|href)=["'])(\/(?!\/|api\/|js\/bundle|js\/xk7m9p2|js\/adgeo|js\/hls\.min\.js|js\/p2pml\.min\.js)[^"']+)(["'])/gi,
+        /(<(?:script|link)\b[^>]*?\b(?:src|href)=["'])(\/(?!\/|api\/|js\/bundle|js\/wasm\/|js\/xk7m9p2|js\/adgeo|js\/hls\.min\.js|js\/p2pml\.min\.js)[^"']+)(["'])/gi,
         (_m, p1, relPath, p3) =>
           `${p1}/api/stream-proxy?url=${encodeURIComponent(targetUrl.origin + relPath)}&ref=${encodeURIComponent(referer)}${p3}`
       );
@@ -1273,8 +1489,9 @@ app.get(["/api/clean-stream", "/api/sports-embed"], async (req, res) => {
       "taifood-blog.asia",
     ]);
 
+    const virtualEmbedPath = targetUrl.pathname + targetUrl.search + targetUrl.hash;
     const streamProxyShield = `
-${isDamitvOrOndemand || hostLower.includes("shoewiki.click") || hostLower.includes("ehgembxe.cfd") ? "" : `<base href="${targetUrl.origin}/">`}
+${isDamitvOrOndemand || isTaifood || hostLower.includes("shoewiki.click") || hostLower.includes("ehgembxe.cfd") ? "" : `<base href="${targetUrl.origin}/">`}
 <meta name="referrer" content="no-referrer-when-downgrade">
 <style>
   #sbxwo, #sberr, [id*="sbx"], .sandbox-warning {
@@ -1288,6 +1505,11 @@ ${isDamitvOrOndemand || hostLower.includes("shoewiki.click") || hostLower.includ
 </style>
 <script>
   (function() {
+    // Restore the real upstream path & query params so embed players reading window.location.search (?v=...&url=... or ?id=...) work cleanly
+    try {
+      window.history.replaceState(null, '', ${JSON.stringify(virtualEmbedPath)});
+    } catch(e) {}
+
     var UPSTREAM_ORIGIN = ${JSON.stringify(targetUrl.origin)};
     var UPSTREAM_REF = ${JSON.stringify(referer)};
     var PROXY_HOSTS = ${proxyHookHosts};
@@ -1632,9 +1854,13 @@ async function startServer() {
 
     app.use((req, res) => {
       const url = req.path;
+      if (url.startsWith('/api/') || /\.(js|mjs|css|wasm|map|json|png|jpg|jpeg|webp|svg|ico|woff2?|ttf)$/i.test(url)) {
+        return res.status(404).send('Not found');
+      }
       if (template) {
         const rendered = renderPageWithSeo(template, url);
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('X-Robots-Tag', 'index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1');
         return res.status(200).send(rendered);
       }
@@ -1646,6 +1872,8 @@ async function startServer() {
 
   httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
+    // Pre-warm Nxsha payload key asynchronously so first custom stream starts fast
+    void getNxshaPayloadKey().catch(() => {});
   });
 }
 

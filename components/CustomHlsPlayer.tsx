@@ -730,31 +730,34 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         switchResumeTimeRef.current = lastGoodTimeRef.current;
       }
 
-      const now = Date.now();
-      const sourceAgeMs = sourcesResolvedAtRef.current > 0 ? now - sourcesResolvedAtRef.current : 0;
       const hadActivePlayback =
         settledReady || hadPlaybackThisSessionRef.current || (switchResumeTimeRef.current ?? 0) > 5;
 
-      // If current tokens are older than 3 minutes after active playback, refresh fresh tokens right away instead of cycling stale URLs
-      const shouldPreferFreshResolve = hadActivePlayback && sourceAgeMs > 3 * 60 * 1000;
-      if (!shouldPreferFreshResolve && activeSourceIndex + 1 < streamSources.length) {
-        const nextSource = streamSources[activeSourceIndex + 1];
-        showToast(`Switching to ${nextSource.label}...`);
-        setActiveSourceIndex((idx) => idx + 1);
+      // Once playback has started in this session, NEVER tear down or auto-shift away to Server 2.
+      // Recover smoothly in place or switch to the next mirror while keeping playback position.
+      if (hadActivePlayback) {
+        if (activeSourceIndex + 1 < streamSources.length) {
+          const nextSource = streamSources[activeSourceIndex + 1];
+          showToast(`Switching to ${nextSource.label}...`);
+          setActiveSourceIndex((idx) => idx + 1);
+          return;
+        }
+        if (hlsRef.current) {
+          try {
+            hlsRef.current.startLoad(switchResumeTimeRef.current ?? videoEl.currentTime);
+            attemptAutoplay();
+            return;
+          } catch {}
+        }
+        setStreamStatus('error');
+        setErrorMsg(fallbackMsg);
+        setIsBuffering(false);
         return;
       }
 
-      if (now - lastRefreshAtRef.current > 90_000) {
-        quickRefreshCountRef.current = 0;
-      }
-      if (hadActivePlayback || quickRefreshCountRef.current < 1) {
-        if (quickRefreshCountRef.current < 2) {
-          quickRefreshCountRef.current += 1;
-          lastRefreshAtRef.current = now;
-          showToast('Refreshing stream connection...');
-          setRetryCount((c) => c + 1);
-          return;
-        }
+      if (activeSourceIndex + 1 < streamSources.length) {
+        setActiveSourceIndex((idx) => idx + 1);
+        return;
       }
 
       setStreamStatus('error');
@@ -763,13 +766,18 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       onStreamUnavailable?.(fallbackMsg);
     };
 
-    // Guard against stalled streams staying on "Loading stream..." forever
+    // Guard only initial pre-playback startup against dead streams without touching active playback
     watchdogTimer = window.setTimeout(() => {
-      if (!mounted || settledReady) return;
-      advanceOrFail('Stream timed out on Server 1. Switching to Server 2 or Server 3...');
-    }, 15000);
+      if (!mounted || settledReady || hadPlaybackThisSessionRef.current) return;
+      if (videoEl.readyState >= 2 || videoEl.currentTime > 0.5) {
+        markReady();
+        return;
+      }
+      advanceOrFail('Stream timed out on Server 1. Please retry or select another stream.');
+    }, 25000);
 
-    // Active playback stall watchdog: nudge at 10s, fail over cleanly at 18s without losing position
+    // Gentle in-place stall recovery: nudges HLS loader without refreshing or shifting servers
+    let lastNudgeAt = 0;
     stallInterval = window.setInterval(() => {
       if (!mounted || !settledReady) return;
       if (videoEl.paused || videoEl.ended) {
@@ -797,8 +805,10 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         return;
       }
 
-      const stalledForMs = Date.now() - stallStartMs;
-      if (stalledForMs >= 10000 && !didNudgeStall) {
+      const now = Date.now();
+      const stalledForMs = now - stallStartMs;
+      if (stalledForMs >= 12000 && now - lastNudgeAt >= 15000) {
+        lastNudgeAt = now;
         didNudgeStall = true;
         if (hlsRef.current) {
           try {
@@ -809,9 +819,6 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
             videoEl.play().catch(() => {});
           } catch {}
         }
-      } else if (stalledForMs >= 18000 && !didSwitchOnAuthError) {
-        didSwitchOnAuthError = true;
-        advanceOrFail('Stream stalled on Server 1. Switching to next available mirror...');
       }
     }, 3000);
 
@@ -871,13 +878,14 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
+        startFragPrefetch: true,
         backBufferLength: 60,
-        maxBufferLength: 60,
-        maxMaxBufferLength: 120,
+        maxBufferLength: 35,
+        maxMaxBufferLength: 90,
         maxBufferHole: 0.5,
         highBufferWatchdogPeriod: 2,
         nudgeOffset: 0.2,
-        nudgeMaxRetry: 6,
+        nudgeMaxRetry: 8,
         startLevel: -1,
         abrEwmaDefaultEstimate: 2500000,
         manifestLoadingTimeOut: 12000,
@@ -958,48 +966,29 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         const statusCode = Number((errData as any)?.response?.code || 0);
         const isExpiredOrDenied = statusCode === 401 || statusCode === 403 || statusCode === 410;
 
-        // Immediately switch mirror / refresh tokens on 401/403/410 even before frag retries exhaust
-        if (
-          isExpiredOrDenied &&
-          !didSwitchOnAuthError &&
-          (details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
-            details === Hls.ErrorDetails.LEVEL_LOAD_ERROR ||
-            details === Hls.ErrorDetails.AUDIO_TRACK_LOAD_ERROR ||
-            details === Hls.ErrorDetails.FRAG_LOAD_ERROR ||
-            details === Hls.ErrorDetails.KEY_LOAD_ERROR)
-        ) {
-          didSwitchOnAuthError = true;
-          advanceOrFail('Stream session expired on Server 1. Refreshing stream...');
-          return;
-        }
-
         if (!errData.fatal) return;
 
-        if (
-          isExpiredOrDenied ||
-          details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
-          details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT ||
-          details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR
-        ) {
-          if (!didSwitchOnAuthError) {
-            didSwitchOnAuthError = true;
-            advanceOrFail('Playback interrupted on Server 1. Switching to Server 2 or Server 3...');
-          }
-          return;
-        }
-        if (errData.type === Hls.ErrorTypes.NETWORK_ERROR && fatalNetRetriesRef.current < 3) {
+        if (errData.type === Hls.ErrorTypes.NETWORK_ERROR && fatalNetRetriesRef.current < 4 && !isExpiredOrDenied) {
           fatalNetRetriesRef.current += 1;
-          hls.startLoad();
+          hls.startLoad(videoEl.currentTime > 1 ? videoEl.currentTime : -1);
           return;
         }
-        if (errData.type === Hls.ErrorTypes.MEDIA_ERROR && fatalMediaRecoveriesRef.current < 2) {
+        if (errData.type === Hls.ErrorTypes.MEDIA_ERROR && fatalMediaRecoveriesRef.current < 3) {
           fatalMediaRecoveriesRef.current += 1;
           hls.recoverMediaError();
           return;
         }
-        if (!didSwitchOnAuthError) {
-          didSwitchOnAuthError = true;
-          advanceOrFail('Playback interrupted on Server 1. Switching to Server 2 or Server 3...');
+        if (
+          isExpiredOrDenied ||
+          details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
+          details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT ||
+          details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR ||
+          errData.fatal
+        ) {
+          if (!didSwitchOnAuthError) {
+            didSwitchOnAuthError = true;
+            advanceOrFail('Playback interrupted on Server 1. Please switch stream or retry.');
+          }
         }
       });
 
@@ -1636,15 +1625,10 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         ))}
       </video>
 
-      {/* Initial / Rebuffering Spinner (Crisp White) */}
-      {(streamStatus === 'loading' || (streamStatus === 'ready' && isBuffering)) && (
-        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/45 pointer-events-none gap-3">
-          <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-full border-2 border-white/25 border-t-white animate-spin" />
-          {streamStatus === 'loading' && (
-            <span className="text-xs sm:text-sm font-medium text-white/90 tracking-wide">
-              Loading stream...
-            </span>
-          )}
+      {/* Rebuffering Spinner only after playback has started — never block initial Play with "Loading stream..." */}
+      {streamStatus === 'ready' && isBuffering && isPlaying && (
+        <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
+          <div className="w-10 h-10 rounded-full border-2 border-white/25 border-t-white animate-spin" />
         </div>
       )}
 

@@ -15,7 +15,7 @@ export const onRequest = async (context: {
   next: () => Promise<Response>;
 }): Promise<Response> => {
   const url = new URL(context.request.url);
-  if (PROXIED_JS_FILES.has(url.pathname)) {
+  if (PROXIED_JS_FILES.has(url.pathname) || url.pathname.startsWith("/js/wasm/")) {
     return handleEdgeRequest(context.request, context.env);
   }
   return context.next();

@@ -44,7 +44,9 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
   const [episode, setEpisode] = useState<number>(rawEpisode > 0 ? rawEpisode : 1);
   const [currentServer, setCurrentServer] = useState<ServerKey>(initialSrv);
   const [loading, setLoading] = useState<boolean>(true);
-  const [isResolving, setIsResolving] = useState<boolean>(true);
+  const [isResolving, setIsResolving] = useState<boolean>(
+    !(initialSrv === '1' && !String(rawId).startsWith('tt'))
+  );
   const [iframeKey, setIframeKey] = useState<number>(0);
   const [showShareModal, setShowShareModal] = useState<boolean>(false);
   const [copiedShare, setCopiedShare] = useState<boolean>(false);
@@ -178,10 +180,11 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
   // Resolve IDs and metadata cleanly when title or episode changes
   useEffect(() => {
     let isMounted = true;
+    const initialIsImdb = typeof rawId === 'string' && rawId.startsWith('tt');
     failedServersRef.current.clear();
     serverAvailabilityRef.current = null;
     failoverBusyRef.current = false;
-    setIsResolving(true);
+    setIsResolving(initialIsImdb || currentServerRef.current !== '1');
     setLoading(true);
     setServerError(null);
 
@@ -292,20 +295,22 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
   const routePrefix =
     typeof window !== 'undefined' && window.location.pathname.includes('/embed/series') ? 'series' : 'tv';
 
-  const embedUrl = isResolving
-    ? ''
-    : getEmbedUrl(
-        currentServer,
-        {
-          ...item,
-          type: mediaType === 'tv' ? 'series' : 'movie',
-          tmdbId: resolvedTmdbId,
-          id: resolvedTmdbId || rawId,
-        },
-        season,
-        episode,
-        resolvedImdbId
-      );
+  const hasImmediateId = Boolean(resolvedTmdbId || !String(rawId).startsWith('tt'));
+  const embedUrl =
+    !isResolving || (currentServer === '1' && hasImmediateId)
+      ? getEmbedUrl(
+          currentServer,
+          {
+            ...item,
+            type: mediaType === 'tv' ? 'series' : 'movie',
+            tmdbId: resolvedTmdbId || rawId,
+            id: resolvedTmdbId || rawId,
+          },
+          season,
+          episode,
+          resolvedImdbId
+        )
+      : '';
   const activeServerInfo = SERVERS.find((s) => s.id === currentServer) || SERVERS[0];
 
   useEffect(() => {
@@ -427,7 +432,7 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
 
         {/* Video Frame */}
         <div className="relative w-full h-full flex items-center justify-center bg-black">
-          {(isResolving || (currentServer !== '1' && loading)) && (
+          {((isResolving && !(currentServer === '1' && hasImmediateId)) || (currentServer !== '1' && loading)) && (
             <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black gap-3 text-white pointer-events-none">
               <div className="w-10 h-10 sm:w-12 sm:h-12 border-3 border-white/20 border-t-white rounded-full animate-spin" />
               <div className="text-xs sm:text-sm font-semibold tracking-wide text-neutral-300">
@@ -436,7 +441,7 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
             </div>
           )}
 
-          {!isResolving && currentServer === '1' && (resolvedTmdbId || rawId) ? (
+          {currentServer === '1' && hasImmediateId ? (
             <CustomHlsPlayer
               tmdbId={String(resolvedTmdbId || rawId)}
               title={item.title}

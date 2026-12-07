@@ -234,7 +234,7 @@ async function probeStreamWithReferer(
         headers,
         redirect: "follow",
       },
-      3400
+      2200
     );
     const finalUrl = res.url || streamUrl;
     if (!isSafeExternalHttpUrl(finalUrl)) {
@@ -303,7 +303,7 @@ function readEnvKey(): string {
   }
 }
 
-async function getNxshaPayloadKey(forceRefresh = false): Promise<string | null> {
+export async function getNxshaPayloadKey(forceRefresh = false): Promise<string | null> {
   const envKey = readEnvKey();
   if (envKey) return envKey;
 
@@ -321,7 +321,7 @@ async function getNxshaPayloadKey(forceRefresh = false): Promise<string | null> 
       const htmlRes = await fetchWithTimeout(
         `${NXSHA_BASE_URL}/embed/movie/550`,
         { headers: { "User-Agent": DEFAULT_UA, Accept: "text/html" } },
-        4000
+        3000
       );
       if (!htmlRes.ok) return null;
       const html = await htmlRes.text();
@@ -530,7 +530,7 @@ async function resolveNxshaSources(
           Accept: "application/json",
         },
       },
-      4500
+      3000
     );
     if (!res.ok) return { sources: [], decryptFailed: false };
     const json: any = await res.json();
@@ -623,32 +623,45 @@ async function probeNitroCandidate(
     return null;
   }
 
-  const attempts: Array<{ url: string; ref: string }> = [
-    { url: cleanUrl, ref: NITRO_REFERER },
-    { url: cleanUrl, ref: NO_REFERER },
-  ];
-  const mirrorUrl = getMirrorVideoUrl(cleanUrl);
-  if (mirrorUrl && isSafeExternalHttpUrl(mirrorUrl)) {
-    attempts.push({ url: mirrorUrl, ref: NO_REFERER });
-    attempts.push({ url: mirrorUrl, ref: NITRO_REFERER });
-  }
+  const probeBatch = async (batch: Array<{ url: string; ref: string }>): Promise<ResolvedSource | null> => {
+    const outcomes = await Promise.all(
+      batch.map(async (attempt) => {
+        const kind = detectStreamType(attempt.url);
+        const outcome = await probeStreamWithReferer(attempt.url, attempt.ref, kind);
+        return { attempt, kind, outcome };
+      })
+    );
+    const hit = outcomes.find((item) => item.outcome.ok);
+    if (!hit) return null;
 
-  for (const attempt of attempts) {
-    const kind = detectStreamType(attempt.url);
-    const outcome = await probeStreamWithReferer(attempt.url, attempt.ref, kind);
-    if (!outcome.ok) continue;
-
-    const canDirectMp4 = kind === "mp4" && (outcome.allowDirectCors || outcome.referer === NO_REFERER);
-    const finalUrl = canDirectMp4 ? attempt.url : toProxyUrl(attempt.url, outcome.referer);
+    const canDirectMp4 =
+      hit.kind === "mp4" && (hit.outcome.allowDirectCors || hit.outcome.referer === NO_REFERER);
+    const finalUrl = canDirectMp4
+      ? hit.attempt.url
+      : toProxyUrl(hit.attempt.url, hit.outcome.referer);
 
     return {
       id,
       label,
       quality,
-      streamType: kind,
-      isHevc: isHevcMp4Url(attempt.url),
+      streamType: hit.kind,
+      isHevc: isHevcMp4Url(hit.attempt.url),
       url: finalUrl,
     };
+  };
+
+  const primaryHit = await probeBatch([
+    { url: cleanUrl, ref: NITRO_REFERER },
+    { url: cleanUrl, ref: NO_REFERER },
+  ]);
+  if (primaryHit) return primaryHit;
+
+  const mirrorUrl = getMirrorVideoUrl(cleanUrl);
+  if (mirrorUrl && isSafeExternalHttpUrl(mirrorUrl)) {
+    return probeBatch([
+      { url: mirrorUrl, ref: NO_REFERER },
+      { url: mirrorUrl, ref: NITRO_REFERER },
+    ]);
   }
   return null;
 }
@@ -733,7 +746,7 @@ async function resolvePrimarySources(
           Accept: "application/json",
         },
       },
-      7500
+      5000
     );
 
     if (!primaryRes.ok) {
@@ -825,7 +838,7 @@ async function resolveBackupSources(
           Accept: "application/json",
         },
       },
-      7500
+      5000
     );
 
     if (!backupRes.ok) return { sources: [] };
@@ -883,6 +896,9 @@ async function resolveBackupSources(
   }
 }
 
+const CUSTOM_STREAM_CACHE_TTL_MS = 90 * 1000;
+const customStreamResolveCache = new Map<string, { payload: any; timestamp: number }>();
+
 export async function handleCustomPlayerStreamResolve(
   url: URL,
   tmdbApiKey = ""
@@ -893,6 +909,7 @@ export async function handleCustomPlayerStreamResolve(
   let imdbId = (url.searchParams.get("imdbId") || "").trim();
   const season = Math.max(1, Number(url.searchParams.get("s") || url.searchParams.get("season")) || 1);
   const episode = Math.max(1, Number(url.searchParams.get("e") || url.searchParams.get("episode")) || 1);
+  const bypassCache = url.searchParams.has("r") || url.searchParams.get("force") === "1";
 
   if (tmdbId.startsWith("tt") && !imdbId) {
     imdbId = tmdbId;
@@ -920,13 +937,42 @@ export async function handleCustomPlayerStreamResolve(
     return jsonRes({ available: false, error: "Missing TMDB ID" }, 400);
   }
 
-  // Resolve Nxsha multi-provider streams, Nitro/Orion (vidout.pages.dev), Primary HD, and Backup HD in parallel
-  const [nxshaSources, nitroSources, primaryHit, backupHit] = await Promise.all([
-    resolveNxshaSources(tmdbId, isTv, season, episode, imdbId),
-    resolveNitroSources(tmdbId, isTv, season, episode),
-    resolvePrimarySources(tmdbId, isTv, season, episode),
-    resolveBackupSources(tmdbId, isTv, season, episode),
-  ]);
+  const cacheKey = `${isTv ? "tv" : "movie"}:${tmdbId}:${season}:${episode}`;
+  if (!bypassCache) {
+    const cached = customStreamResolveCache.get(cacheKey);
+    if (cached && Date.now() - cached.timestamp < CUSTOM_STREAM_CACHE_TTL_MS) {
+      return jsonRes(cached.payload, 200, "no-cache, no-store, must-revalidate");
+    }
+  }
+
+  // Kick off all providers in parallel; do not block fast HLS streams on slow cold-starting Render dynos
+  const nxshaPromise = resolveNxshaSources(tmdbId, isTv, season, episode, imdbId);
+  const nitroPromise = resolveNitroSources(tmdbId, isTv, season, episode);
+  const primaryPromise = resolvePrimarySources(tmdbId, isTv, season, episode);
+  const backupPromise = resolveBackupSources(tmdbId, isTv, season, episode);
+
+  const [nxshaSources, nitroSources] = await Promise.all([nxshaPromise, nitroPromise]);
+  const hasFastHls =
+    nxshaSources.some((s) => s.streamType === "hls") ||
+    nitroSources.some((s) => s.streamType === "hls");
+  const hasFastSources = nxshaSources.length + nitroSources.length > 0;
+
+  let primaryHit: { sources: ResolvedSource[]; thumbnailsUrl?: string; error?: string } = { sources: [] };
+  let backupHit: { sources: ResolvedSource[]; thumbnailsUrl?: string } = { sources: [] };
+
+  const slowResolvers = Promise.all([primaryPromise, backupPromise]);
+  if (hasFastSources) {
+    const waitMs = hasFastHls ? 450 : 1200;
+    const raced = await Promise.race([
+      slowResolvers,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), waitMs)),
+    ]);
+    if (raced) {
+      [primaryHit, backupHit] = raced;
+    }
+  } else {
+    [primaryHit, backupHit] = await slowResolvers;
+  }
 
   const nxshaHls = nxshaSources.filter((s) => s.streamType === "hls");
   const nxshaMp4 = nxshaSources.filter((s) => s.streamType === "mp4" && !s.isHevc);
@@ -962,18 +1008,20 @@ export async function handleCustomPlayerStreamResolve(
     .map(({ isHevc: _omit, ...rest }) => rest);
 
   if (cleanedSources.length > 0) {
-    return jsonRes(
-      {
-        available: true,
-        provider: nxshaHls.length > 0 ? "nxsha" : nitroHls.length > 0 ? "nitro" : standardPrimary.length > 0 ? "primary" : "backup",
-        resolvedTmdbId: tmdbId,
-        streamUrl: cleanedSources[0].url,
-        sources: cleanedSources,
-        thumbnailsUrl: primaryHit.thumbnailsUrl || backupHit.thumbnailsUrl,
-      },
-      200,
-      "no-cache, no-store, must-revalidate"
-    );
+    const payload = {
+      available: true,
+      provider: nxshaHls.length > 0 ? "nxsha" : nitroHls.length > 0 ? "nitro" : standardPrimary.length > 0 ? "primary" : "backup",
+      resolvedTmdbId: tmdbId,
+      streamUrl: cleanedSources[0].url,
+      sources: cleanedSources,
+      thumbnailsUrl: primaryHit.thumbnailsUrl || backupHit.thumbnailsUrl,
+    };
+    if (customStreamResolveCache.size > 300) {
+      const oldestKey = customStreamResolveCache.keys().next().value;
+      if (oldestKey) customStreamResolveCache.delete(oldestKey);
+    }
+    customStreamResolveCache.set(cacheKey, { payload, timestamp: Date.now() });
+    return jsonRes(payload, 200, "no-cache, no-store, must-revalidate");
   }
 
   return jsonRes(

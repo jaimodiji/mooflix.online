@@ -439,10 +439,9 @@ export function convertOnDemandToMatch(stream: OnDemandStream): APIMatch {
       const embed = normalizeStreamUrl(s.embed);
       if (!embed || seenUrls.has(embed)) return;
       seenUrls.add(embed);
-      // Direct /player/hls/ streams run pure <video> HLS without overlays (prefer v=542 first, then v=540, then embed)
+      const isEmbedExtractor = embed.includes('ondemand.st/embed/') || embed.includes('damitv.st/embed/');
       const isDirectHls = embed.includes('/player/hls/');
-      const isV542 = embed.includes('v=542');
-      const priority = isDirectHls ? (isV542 ? 1 : 2) : 3;
+      const priority = isEmbedExtractor ? 1 : isDirectHls ? 2 : 3;
       candidateFeeds.push({
         id: `${stream.id}-${s.id || idx + 1}`,
         embedUrl: embed,
@@ -458,7 +457,7 @@ export function convertOnDemandToMatch(stream: OnDemandStream): APIMatch {
       id: `${stream.id}-embed`,
       embedUrl: matchEmbed,
       hd: true,
-      priority: matchEmbed.includes('/player/hls/') ? 1 : 3,
+      priority: matchEmbed.includes('/embed/') ? 1 : matchEmbed.includes('/player/hls/') ? 2 : 3,
     });
   }
 
@@ -770,8 +769,8 @@ export async function fetchLiveSportsChannels(forceRefresh = false): Promise<Liv
       const rawSources = [...(stream.sources || [])].sort((a, b) => {
         const ae = a.embed || '';
         const be = b.embed || '';
-        const ap = ae.includes('/player/hls/') ? (ae.includes('v=542') ? 1 : 2) : 3;
-        const bp = be.includes('/player/hls/') ? (be.includes('v=542') ? 1 : 2) : 3;
+        const ap = ae.includes('/embed/') ? 1 : ae.includes('/player/hls/') ? 2 : 3;
+        const bp = be.includes('/embed/') ? 1 : be.includes('/player/hls/') ? 2 : 3;
         return ap - bp;
       });
 
@@ -787,8 +786,8 @@ export async function fetchLiveSportsChannels(forceRefresh = false): Promise<Liv
       const sortedSources = [...(stream.sources || [])].sort((a, b) => {
         const ae = a.embed || '';
         const be = b.embed || '';
-        const ap = ae.includes('/player/hls/') ? (ae.includes('v=542') ? 1 : 2) : 3;
-        const bp = be.includes('/player/hls/') ? (be.includes('v=542') ? 1 : 2) : 3;
+        const ap = ae.includes('/embed/') ? 1 : ae.includes('/player/hls/') ? 2 : 3;
+        const bp = be.includes('/embed/') ? 1 : be.includes('/player/hls/') ? 2 : 3;
         return ap - bp;
       });
 

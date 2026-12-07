@@ -69,6 +69,12 @@
   force = true
 
 [[redirects]]
+  from = "/js/wasm/*"
+  to = "/.netlify/functions/api"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/rss"
   to = "/rss.xml"
   status = 301

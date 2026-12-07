@@ -1,9 +1,16 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
+import Hls from 'hls.js';
 import {
   ArrowLeft,
   Tv,
   RefreshCw,
+  Play,
+  Pause,
+  Volume2,
+  VolumeX,
+  Maximize,
+  Minimize,
 } from 'lucide-react';
 import {
   APIMatch,
@@ -20,11 +27,14 @@ interface SportStreamModalProps {
   onClose: () => void;
 }
 
+interface UnifiedSportServer extends StreamSource {
+  isDirectHls?: boolean;
+}
+
 const PROXIED_SPORTS_HOSTS = [
   'bintv-sources',
   'taifood-blog',
   'modiplay',
-  'ondemand.st',
   'damitv.st',
   'ppv.st',
   'ehgembxe.cfd',
@@ -32,26 +42,52 @@ const PROXIED_SPORTS_HOSTS = [
   'streamed.pk',
 ];
 
+function extractOndemandStreamId(match: APIMatch, sources: StreamSource[]): string {
+  for (const s of sources) {
+    const raw = s.embedUrl || '';
+    const m = raw.match(/(?:ondemand|damitv)\.st\/embed\/\?[^#]*\bid=([^&#]+)/i);
+    if (m && m[1]) {
+      try {
+        return decodeURIComponent(m[1]).trim();
+      } catch {
+        return m[1].trim();
+      }
+    }
+  }
+  if (match.rawOnDemandStream?.id) return String(match.rawOnDemandStream.id).trim();
+  if (match.id && !String(match.id).startsWith('channel-') && !String(match.id).startsWith('vod-')) {
+    return String(match.id).trim();
+  }
+  return '';
+}
+
 export const SportStreamModal: React.FC<SportStreamModalProps> = ({
   match,
   onClose,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const hlsRef = useRef<Hls | null>(null);
 
-  const [streams, setStreams] = useState<StreamSource[]>([]);
+  const [streams, setStreams] = useState<UnifiedSportServer[]>([]);
   const [selectedStreamIndex, setSelectedStreamIndex] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
   const [iframeKey, setIframeKey] = useState<number>(0);
   const [isFeedMenuOpen, setIsFeedMenuOpen] = useState<boolean>(false);
   const [bypassProxy, setBypassProxy] = useState<boolean>(false);
   const [streamTimedOut, setStreamTimedOut] = useState<boolean>(false);
+  const [isPlaying, setIsPlaying] = useState<boolean>(true);
+  const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [needsUnmuteTap, setNeedsUnmuteTap] = useState<boolean>(false);
+
   const failedIndicesRef = useRef<Set<number>>(new Set());
+  const hadHlsPlaybackRef = useRef<boolean>(false);
 
   const ppv = match.rawPpvStream;
   const timeInfo = formatMatchTime(match.date, ppv?.starts_at);
 
-  // Keep player container clean while sports stream is active
   useEffect(() => {
     document.body.classList.add('player-active');
     return () => {
@@ -59,25 +95,68 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     };
   }, []);
 
-  // Load streams for the match
+  // Load iframe sources + direct HLS extraction in parallel
   useEffect(() => {
     let isMounted = true;
     setLoading(true);
     setStreamTimedOut(false);
     setBypassProxy(false);
     failedIndicesRef.current = new Set();
+    hadHlsPlaybackRef.current = false;
 
-    fetchAllStreamsForMatch(match).then((sources) => {
+    async function loadStreams() {
+      const baseSources = await fetchAllStreamsForMatch(match);
       if (!isMounted) return;
-      const normalized = sources.map((s, idx) => ({
+
+      const ondemandId = extractOndemandStreamId(match, baseSources);
+      let hlsServers: UnifiedSportServer[] = [];
+
+      if (ondemandId) {
+        try {
+          const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = controller ? setTimeout(() => controller.abort(), 5500) : null;
+          const res = await fetch(`/api/sports-hls?id=${encodeURIComponent(ondemandId)}`, {
+            signal: controller?.signal,
+          });
+          if (timer) clearTimeout(timer);
+          if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data?.streams) && data.streams.length > 0) {
+              hlsServers = data.streams.map((hs: any, i: number) => ({
+                id: hs.id || `sports-hls-${i + 1}`,
+                streamNo: i + 1,
+                language: 'English',
+                hd: hs.hd !== false,
+                embedUrl: String(hs.url || ''),
+                source: `Server ${i + 1}`,
+                serverName: hs.label || `Server ${i + 1}`,
+                isDirectHls: true,
+              }));
+            }
+          }
+        } catch {}
+      }
+
+      if (!isMounted) return;
+
+      const combined: UnifiedSportServer[] = [
+        ...hlsServers,
+        ...(baseSources as UnifiedSportServer[]),
+      ].map((s, idx) => ({
         ...s,
         streamNo: idx + 1,
         source: `Server ${idx + 1}`,
-        serverName: `Server ${idx + 1}`,
+        serverName: s.isDirectHls ? `Server ${idx + 1} • Live HD` : `Server ${idx + 1}`,
       }));
-      setStreams(normalized);
+
+      setStreams(combined);
       setSelectedStreamIndex(0);
-    });
+      if (combined.length === 0) {
+        setLoading(false);
+      }
+    }
+
+    loadStreams();
 
     return () => {
       isMounted = false;
@@ -95,6 +174,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     const nextIdx = streams.findIndex((_, idx) => !failedIndicesRef.current.has(idx));
 
     if (nextIdx !== -1) {
+      hadHlsPlaybackRef.current = false;
       setSelectedStreamIndex(nextIdx);
       setLoading(true);
       setStreamTimedOut(false);
@@ -106,18 +186,174 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     setStreamTimedOut(true);
   }, [streams, selectedStreamIndex]);
 
-  // Fast 10s watchdog so mobile never hangs on "took too long to respond"
+  const currentStream = streams[selectedStreamIndex] || streams[0];
+  const isDirectHls = Boolean(currentStream?.isDirectHls && currentStream?.embedUrl);
+
+  // Attach native HLS player for direct sports streams
+  useEffect(() => {
+    if (!isDirectHls || !currentStream?.embedUrl) {
+      if (hlsRef.current) {
+        try {
+          hlsRef.current.destroy();
+        } catch {}
+        hlsRef.current = null;
+      }
+      return;
+    }
+
+    const videoEl = videoRef.current;
+    if (!videoEl) return;
+
+    let cancelled = false;
+    hadHlsPlaybackRef.current = false;
+    setLoading(true);
+    setStreamTimedOut(false);
+    setNeedsUnmuteTap(false);
+
+    if (hlsRef.current) {
+      try {
+        hlsRef.current.destroy();
+      } catch {}
+      hlsRef.current = null;
+    }
+
+    const startPlay = () => {
+      if (cancelled || !videoEl) return;
+      videoEl.muted = false;
+      const playPromise = videoEl.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          if (cancelled) return;
+          videoEl.muted = true;
+          setIsMuted(true);
+          setNeedsUnmuteTap(true);
+          videoEl.play().catch(() => {});
+        });
+      }
+    };
+
+    const src = currentStream.embedUrl;
+    if (Hls.isSupported()) {
+      const hls = new Hls({
+        enableWorker: true,
+        lowLatencyMode: true,
+        backBufferLength: 30,
+        maxBufferLength: 24,
+        maxMaxBufferLength: 45,
+        manifestLoadingTimeOut: 9000,
+        fragLoadingTimeOut: 12000,
+        fragLoadingMaxRetry: 4,
+        levelLoadingMaxRetry: 4,
+      });
+      hlsRef.current = hls;
+
+      let netRecoverCount = 0;
+      let mediaRecoverCount = 0;
+
+      hls.loadSource(src);
+      hls.attachMedia(videoEl);
+
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (cancelled) return;
+        startPlay();
+      });
+
+      hls.on(Hls.Events.FRAG_BUFFERED, () => {
+        if (cancelled) return;
+        hadHlsPlaybackRef.current = true;
+        setLoading(false);
+        setStreamTimedOut(false);
+      });
+
+      hls.on(Hls.Events.ERROR, (_evt, data) => {
+        if (cancelled || !data?.fatal) return;
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRecoverCount < 3) {
+          netRecoverCount += 1;
+          try {
+            hls.startLoad();
+            return;
+          } catch {}
+        }
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoverCount < 3) {
+          mediaRecoverCount += 1;
+          try {
+            hls.recoverMediaError();
+            return;
+          } catch {}
+        }
+        if (!hadHlsPlaybackRef.current) {
+          advanceToNextServer();
+        }
+      });
+    } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
+      videoEl.src = src;
+      startPlay();
+    } else {
+      advanceToNextServer();
+    }
+
+    const onCanPlay = () => {
+      if (cancelled) return;
+      hadHlsPlaybackRef.current = true;
+      setLoading(false);
+      setStreamTimedOut(false);
+    };
+    const onPlay = () => setIsPlaying(true);
+    const onPause = () => setIsPlaying(false);
+    const onVolume = () => {
+      setIsMuted(videoEl.muted || videoEl.volume === 0);
+      if (!videoEl.muted && videoEl.volume > 0) setNeedsUnmuteTap(false);
+    };
+
+    videoEl.addEventListener('canplay', onCanPlay);
+    videoEl.addEventListener('playing', onCanPlay);
+    videoEl.addEventListener('play', onPlay);
+    videoEl.addEventListener('pause', onPause);
+    videoEl.addEventListener('volumechange', onVolume);
+
+    return () => {
+      cancelled = true;
+      videoEl.removeEventListener('canplay', onCanPlay);
+      videoEl.removeEventListener('playing', onCanPlay);
+      videoEl.removeEventListener('play', onPlay);
+      videoEl.removeEventListener('pause', onPause);
+      videoEl.removeEventListener('volumechange', onVolume);
+      if (hlsRef.current) {
+        try {
+          hlsRef.current.destroy();
+        } catch {}
+        hlsRef.current = null;
+      }
+      try {
+        videoEl.pause();
+        videoEl.removeAttribute('src');
+        videoEl.load();
+      } catch {}
+    };
+  }, [isDirectHls, currentStream?.embedUrl, iframeKey, advanceToNextServer]);
+
+  // Watchdog so slow connections do not hang forever while avoiding premature server cycling
   useEffect(() => {
     if (!loading || streams.length === 0) return;
     const timeoutId = setTimeout(() => {
+      if (hadHlsPlaybackRef.current) {
+        setLoading(false);
+        return;
+      }
       advanceToNextServer();
-    }, 10000);
+    }, 14000);
     return () => clearTimeout(timeoutId);
   }, [loading, streams.length, selectedStreamIndex, iframeKey, bypassProxy, advanceToNextServer]);
 
   const handleClose = useCallback(() => {
     if (document.fullscreenElement) {
       document.exitFullscreen?.().catch(() => {});
+    }
+    if (hlsRef.current) {
+      try {
+        hlsRef.current.destroy();
+      } catch {}
+      hlsRef.current = null;
     }
     if (iframeRef.current) {
       try {
@@ -132,6 +368,12 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
 
   useEffect(() => {
     return bindFullscreenLandscapeLock();
+  }, []);
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
   // Listen for clean-stream proxy failover messages
@@ -170,19 +412,19 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     };
   }, [handleClose]);
 
-  const currentStream = streams[selectedStreamIndex] || streams[0];
-  let rawEmbedUrl = currentStream?.embedUrl || '';
+  let rawEmbedUrl = !isDirectHls ? currentStream?.embedUrl || '' : '';
 
   if (rawEmbedUrl.includes('/player/jw/?')) {
     rawEmbedUrl = rawEmbedUrl.replace('/player/jw/?', '/player/hls/?v=542&');
   }
 
-  // Route sports embed hosts through /api/clean-stream by default so mobile carriers/ISPs
-  // that block .st / .cfd domains never trigger "took too long to respond"
+  // ondemand.st embed & player pages trigger anti-proxy location checks inside clean-stream,
+  // so keep direct embed for ondemand.st fallbacks while using clean-stream for third-party hosts
   const shouldCleanProxy = (() => {
-    if (bypassProxy || !rawEmbedUrl || !rawEmbedUrl.startsWith('http')) return false;
+    if (bypassProxy || isDirectHls || !rawEmbedUrl || !rawEmbedUrl.startsWith('http')) return false;
     try {
       const host = new URL(rawEmbedUrl).hostname.toLowerCase();
+      if (host.includes('ondemand.st')) return false;
       return PROXIED_SPORTS_HOSTS.some((h) => host.includes(h));
     } catch {
       return false;
@@ -194,6 +436,35 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
       ? `/api/clean-stream?url=${encodeURIComponent(rawEmbedUrl)}`
       : rawEmbedUrl
     : '';
+
+  const togglePlayPause = () => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) {
+      v.play().catch(() => {});
+    } else {
+      v.pause();
+    }
+  };
+
+  const toggleMute = () => {
+    const v = videoRef.current;
+    if (!v) return;
+    v.muted = !v.muted;
+    if (!v.muted && v.volume === 0) v.volume = 1;
+    setIsMuted(v.muted);
+    setNeedsUnmuteTap(false);
+  };
+
+  const toggleFullscreen = async () => {
+    const el = containerRef.current;
+    if (!el) return;
+    if (!document.fullscreenElement) {
+      await el.requestFullscreen?.().catch(() => {});
+    } else {
+      await document.exitFullscreen?.().catch(() => {});
+    }
+  };
 
   const modalContent = (
     <div
@@ -277,6 +548,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
                         type="button"
                         onClick={() => {
                           failedIndicesRef.current.delete(idx);
+                          hadHlsPlaybackRef.current = false;
                           setSelectedStreamIndex(idx);
                           setIsFeedMenuOpen(false);
                           setStreamTimedOut(false);
@@ -294,8 +566,12 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
                         }}
                       >
                         <div className="flex flex-col truncate pr-2">
-                          <span className="font-bold truncate">Server {idx + 1}</span>
-                          <span className="text-[9px] opacity-75">{s.hd ? '1080p HD • Live Feed' : '720p HD • Live Feed'}</span>
+                          <span className="font-bold truncate">
+                            {s.isDirectHls ? `Server ${idx + 1} (Ad-Free HD)` : `Server ${idx + 1}`}
+                          </span>
+                          <span className="text-[9px] opacity-75">
+                            {s.hd ? '1080p HD • Live Feed' : '720p HD • Live Feed'}
+                          </span>
                         </div>
                         <span
                           className={`text-[9px] px-1.5 py-0.5 rounded font-mono font-bold shrink-0 ${
@@ -337,6 +613,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
                   type="button"
                   onClick={() => {
                     failedIndicesRef.current = new Set();
+                    hadHlsPlaybackRef.current = false;
                     setStreamTimedOut(false);
                     setLoading(true);
                     setIframeKey((k) => k + 1);
@@ -346,24 +623,81 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
                   <RefreshCw size={13} />
                   <span>Retry Server</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    failedIndicesRef.current = new Set();
-                    setBypassProxy((prev) => !prev);
-                    setStreamTimedOut(false);
-                    setLoading(true);
-                    setIframeKey((k) => k + 1);
-                  }}
-                  className="px-3.5 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold cursor-pointer border border-white/20"
-                >
-                  {bypassProxy ? 'Use Proxy Mode' : 'Try Direct Mode'}
-                </button>
+                {!isDirectHls && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      failedIndicesRef.current = new Set();
+                      setBypassProxy((prev) => !prev);
+                      setStreamTimedOut(false);
+                      setLoading(true);
+                      setIframeKey((k) => k + 1);
+                    }}
+                    className="px-3.5 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold cursor-pointer border border-white/20"
+                  >
+                    {bypassProxy ? 'Use Proxy Mode' : 'Try Direct Mode'}
+                  </button>
+                )}
               </div>
             </div>
           )}
 
-          {cleanEmbedUrl ? (
+          {isDirectHls ? (
+            <div className="relative w-full h-full bg-black flex items-center justify-center">
+              <video
+                ref={videoRef}
+                playsInline
+                autoPlay
+                className="w-full h-full object-contain bg-black"
+                onClick={togglePlayPause}
+              />
+
+              {needsUnmuteTap && !loading && (
+                <button
+                  type="button"
+                  onClick={toggleMute}
+                  className="absolute top-3 left-3 z-30 px-3 py-1.5 rounded-lg bg-black/80 hover:bg-black text-white border border-white/25 text-xs font-bold flex items-center gap-1.5 cursor-pointer backdrop-blur-md"
+                >
+                  <VolumeX size={14} />
+                  <span>Tap for Sound</span>
+                </button>
+              )}
+
+              <div className="absolute bottom-0 inset-x-0 z-30 px-3 sm:px-5 py-2.5 bg-gradient-to-t from-black/90 via-black/50 to-transparent flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 sm:gap-3">
+                  <button
+                    type="button"
+                    onClick={togglePlayPause}
+                    aria-label={isPlaying ? 'Pause' : 'Play'}
+                    className="w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+                  >
+                    {isPlaying ? <Pause size={15} /> : <Play size={15} />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleMute}
+                    aria-label={isMuted ? 'Unmute' : 'Mute'}
+                    className="w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+                  >
+                    {isMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                  </button>
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#e50914] text-white text-[10px] font-extrabold uppercase tracking-wider">
+                    <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                    LIVE
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={toggleFullscreen}
+                  aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                  className="w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+                >
+                  {isFullscreen ? <Minimize size={15} /> : <Maximize size={15} />}
+                </button>
+              </div>
+            </div>
+          ) : cleanEmbedUrl ? (
             <iframe
               ref={iframeRef}
               key={`sports-player-${selectedStreamIndex}-${iframeKey}-${bypassProxy ? 'direct' : 'proxy'}`}
