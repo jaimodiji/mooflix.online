@@ -98,21 +98,28 @@ export function mapCinemetaToContentItem(m: any, defaultType?: 'movie' | 'series
 }
 
 // Resolve TMDB ID from IMDb ID for Player and Download links
-export async function resolveTmdbId(imdbId: string): Promise<string | number | null> {
+export async function resolveTmdbId(
+  imdbId: string,
+  preferredType?: 'movie' | 'series' | 'tv' | 'anime' | string
+): Promise<string | number | null> {
   if (!imdbId) return null;
   if (!imdbId.startsWith('tt')) return imdbId;
 
-  if (tmdbIdCache.has(imdbId)) {
-    return tmdbIdCache.get(imdbId)!;
+  const isTv = preferredType === 'series' || preferredType === 'tv' || preferredType === 'anime' || preferredType === 'shows';
+  const cacheKey = `${isTv ? 'tv' : 'movie'}:${imdbId}`;
+  if (tmdbIdCache.has(cacheKey)) {
+    return tmdbIdCache.get(cacheKey)!;
   }
 
   try {
     const res = await fetch(`https://api.themoviedb.org/3/find/${imdbId}?api_key=${TMDB_API_KEY}&external_source=imdb_id`);
     if (!res.ok) return imdbId;
     const data = await res.json();
-    const match = data.movie_results?.[0] || data.tv_results?.[0] || data.tv_episode_results?.[0];
+    const match = isTv
+      ? (data.tv_results?.[0] || data.movie_results?.[0] || data.tv_episode_results?.[0])
+      : (data.movie_results?.[0] || data.tv_results?.[0] || data.tv_episode_results?.[0]);
     const tmdbId = match?.id || imdbId;
-    tmdbIdCache.set(imdbId, tmdbId);
+    tmdbIdCache.set(cacheKey, tmdbId);
     return tmdbId;
   } catch {
     return imdbId;

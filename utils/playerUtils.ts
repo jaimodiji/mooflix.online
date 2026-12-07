@@ -77,7 +77,7 @@ export const getEmbedUrl = (
     return '';
   }
 
-  const isTv = item.type === 'tv' || item.type === 'series';
+  const isTv = item.type === 'tv' || item.type === 'series' || item.type === 'anime';
 
   const rawTmdb =
     (item as any).tmdbId ||
@@ -129,7 +129,7 @@ export const getDownloadUrl = (
   episode = 1,
   _imdbId?: string | null
 ): string => {
-  const isMovie = item.type === 'movie';
+  const isMovie = item.type !== 'tv' && item.type !== 'series' && item.type !== 'anime';
   const id = item.tmdbId || item.id;
 
   return isMovie

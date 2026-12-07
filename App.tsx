@@ -245,6 +245,7 @@ const App: React.FC = () => {
   const scrollPositions = useRef<Record<string, number>>({});
   const observer = useRef<IntersectionObserver | null>(null);
   const navStepRef = useRef(0);
+  const playRequestSeqRef = useRef(0);
 
   // Safe back navigation helper that syncs with native browser/mobile history
   const safeGoBack = useCallback((fallbackFn: () => void) => {
@@ -317,15 +318,16 @@ const App: React.FC = () => {
           item = await fetchContentItemById(id, alternateType);
         }
         if (item) {
-          setActiveTab(item.type === 'series' ? 'series' : 'movies');
+          const isSeries = item.type === 'series' || item.type === 'tv' || item.type === 'anime';
+          setActiveTab(isSeries ? 'series' : 'movies');
           setSelectedItem(item);
           startPlaybackNow(item, s, e);
-          const cleanUrl = `/watch/${item.tmdbId || item.id}${item.type === 'series' && (s > 1 || e > 1) ? `?s=${s}&e=${e}` : ''}`;
+          const cleanUrl = `/watch/${isSeries ? 'series' : 'movie'}/${item.tmdbId || item.id}${isSeries && (s > 1 || e > 1) ? `?s=${s}&e=${e}` : ''}`;
           window.history.replaceState({
             root: 'moflix_app',
             overlay: 'player',
             item,
-            tab: item.type === 'series' ? 'series' : 'movies',
+            tab: isSeries ? 'series' : 'movies',
           }, '', cleanUrl);
         }
       }).catch(err => console.error('Failed to load /watch route:', err));
@@ -997,7 +999,7 @@ const App: React.FC = () => {
   };
 
   const handleItemClick = (item: ContentItem) => {
-    const isSeries = item.type === 'series' || item.type === 'tv';
+    const isSeries = item.type === 'series' || item.type === 'tv' || item.type === 'anime';
     const mediaType = isSeries ? 'series' : 'movie';
     const normalizedItem: ContentItem = {
       ...item,
@@ -1023,29 +1025,39 @@ const App: React.FC = () => {
     chosenProvider: ServerProvider = getPreferredServer(),
     initialImdbId?: string | null
   ) => {
-    let item: ContentItem;
+    const reqSeq = ++playRequestSeqRef.current;
+    let rawItem: ContentItem;
     let targetSeason = season;
     let targetEpisode = episode;
     let imdbId: string | null | undefined = initialImdbId;
 
     if (target && typeof target === 'object' && target.item) {
-      item = target.item;
+      rawItem = target.item;
       targetSeason = target.season ?? season;
       targetEpisode = target.episode ?? episode;
       imdbId = target.imdbId ?? initialImdbId;
     } else {
-      item = target;
+      rawItem = target;
     }
 
-    // Resolve TMDB ID from IMDb for player if needed
+    const isSeriesType = rawItem.type === 'series' || rawItem.type === 'tv' || rawItem.type === 'anime';
+    let item: ContentItem = {
+      ...rawItem,
+      type: isSeriesType ? 'series' : 'movie',
+    };
+
+    // Resolve TMDB ID from IMDb for player if needed (using expected media type + race guard)
     if (!item.tmdbId && typeof item.id === 'string' && item.id.startsWith('tt')) {
       try {
-        const tId = await resolveTmdbId(item.id);
-        if (tId) item.tmdbId = tId;
+        const tId = await resolveTmdbId(item.id, item.type);
+        if (reqSeq !== playRequestSeqRef.current) return;
+        if (tId) item = { ...item, tmdbId: tId };
       } catch (err) {
         console.warn('Could not resolve TMDB ID:', err);
       }
     }
+
+    if (reqSeq !== playRequestSeqRef.current) return;
 
     const playConfig: PlayConfig = {
       item,
@@ -1087,7 +1099,7 @@ const App: React.FC = () => {
     });
 
     const tmdbOrId = item.tmdbId || item.id;
-    const playUrl = `/watch/${tmdbOrId}${item.type === 'series' && (targetSeason > 1 || targetEpisode > 1) ? `?s=${targetSeason}&e=${targetEpisode}` : ''}`;
+    const playUrl = `/watch/${isSeriesType ? 'series' : 'movie'}/${tmdbOrId}${isSeriesType && (targetSeason > 1 || targetEpisode > 1) ? `?s=${targetSeason}&e=${targetEpisode}` : ''}`;
     window.history.pushState({
       root: 'moflix_app',
       overlay: 'player',
@@ -1175,7 +1187,7 @@ const App: React.FC = () => {
 
     // 3. Update Browser URL in address bar & document title silently
     const tmdbOrId = item.tmdbId || item.id;
-    const playUrl = `/watch/${tmdbOrId}?s=${newSeason}&e=${newEpisode}`;
+    const playUrl = `/watch/series/${tmdbOrId}?s=${newSeason}&e=${newEpisode}`;
     window.history.replaceState({
       root: 'moflix_app',
       overlay: 'player',
@@ -1262,9 +1274,9 @@ const App: React.FC = () => {
   const handleDownload = async (config: { item: ContentItem; season?: number; episode?: number; imdbId?: string | null }) => {
     // Ensure TMDB ID is resolved for download link
     if (!config.item.tmdbId && typeof config.item.id === 'string' && config.item.id.startsWith('tt')) {
-      const tId = await resolveTmdbId(config.item.id);
+      const tId = await resolveTmdbId(config.item.id, config.item.type);
       if (tId) {
-        config.item.tmdbId = tId;
+        config.item = { ...config.item, tmdbId: tId };
       }
     }
     // Direct Nxsha DL API download page redirect
@@ -1673,8 +1685,9 @@ const App: React.FC = () => {
                 window.history.replaceState({ root: 'moflix_app', tab: activeTab, isHome: activeTab === 'home' }, '', activeTab === 'home' ? '/' : `/${activeTab}`);
               }}
             >
-              {(selectedItem.type === 'series' || selectedItem.type === 'tv') ? (
+              {(selectedItem.type === 'series' || selectedItem.type === 'tv' || selectedItem.type === 'anime') ? (
                 <SeriesDetailsModal 
+                  key={`series-${selectedItem.id}`}
                   item={selectedItem} 
                   onModalClose={() => safeGoBack(() => {
                     setSelectedItem(null);
@@ -1686,6 +1699,7 @@ const App: React.FC = () => {
                 />
               ) : (
                 <MovieDetailsModal 
+                  key={`movie-${selectedItem.id}`}
                   item={selectedItem} 
                   onModalClose={() => safeGoBack(() => {
                     setSelectedItem(null);
@@ -1739,6 +1753,7 @@ const App: React.FC = () => {
               {/* Dedicated In-App Video Player Modal */}
               {activePlayerConfig && (
                 <VideoPlayerModal
+                  key={`${activePlayerConfig.item.type}-${activePlayerConfig.item.id}`}
                   item={activePlayerConfig.item}
                   initialServer={activePlayerConfig.provider || '1'}
                   initialSeason={activePlayerConfig.season || 1}

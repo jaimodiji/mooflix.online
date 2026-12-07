@@ -215,7 +215,7 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
 
       try {
         if (!cleanTmdb && initialIsImdb) {
-          const resolved = await resolveTmdbId(rawId);
+          const resolved = await resolveTmdbId(rawId, mediaType);
           if (resolved) cleanTmdb = String(resolved);
         }
         if (!cleanImdb && cleanTmdb) {
@@ -443,7 +443,9 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
 
           {currentServer === '1' && hasImmediateId ? (
             <CustomHlsPlayer
+              key={`${mediaType}-${String(resolvedTmdbId || rawId)}`}
               tmdbId={String(resolvedTmdbId || rawId)}
+              imdbId={resolvedImdbId || undefined}
               title={item.title}
               mediaType={mediaType}
               season={season}

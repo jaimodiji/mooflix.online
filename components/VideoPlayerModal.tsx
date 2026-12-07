@@ -147,7 +147,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     setSwitchNotice(null);
   }, [initialItem, initialImdbId, initialSeason, initialEpisode, initialServer]);
 
-  const isTv = activeItem.type === 'tv' || activeItem.type === 'series';
+  const isTv = activeItem.type === 'tv' || activeItem.type === 'series' || activeItem.type === 'anime';
 
   const triggerSwitchNotice = useCallback((msg: string) => {
     setSwitchNotice(msg);
@@ -248,8 +248,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   // Resolve TMDB / IMDb IDs without blocking Server 1 when TMDB ID is already present
   useEffect(() => {
     let isMounted = true;
-    const tmdbQuery = resolvedTmdbId || (!String(activeItem.id).startsWith('tt') ? String(activeItem.id) : '');
-    const imdbQuery = resolvedImdbId || (String(activeItem.id).startsWith('tt') ? String(activeItem.id) : '');
+    const expectedItemId = String(activeItem.id);
+    const tmdbQuery = extractInitialTmdb(activeItem) || (!String(activeItem.id).startsWith('tt') ? String(activeItem.id) : '');
+    const imdbQuery = extractInitialImdb(activeItem, initialImdbId);
 
     const hasImmediateId = currentServer === '3' ? Boolean(imdbQuery) : Boolean(tmdbQuery);
     setIsResolving(!hasImmediateId);
@@ -268,12 +269,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         const res = await fetch(`/api/player/resolve?${params.toString()}`);
         if (res.ok) {
           const data = await res.json();
-          if (!isMounted) return;
+          if (!isMounted || String(activeItem.id) !== expectedItemId) return;
 
-          if (data.resolvedTmdbId && data.resolvedTmdbId !== resolvedTmdbId) {
+          if (data.resolvedTmdbId) {
             setResolvedTmdbId(String(data.resolvedTmdbId));
           }
-          if (data.resolvedImdbId && data.resolvedImdbId !== resolvedImdbId) {
+          if (data.resolvedImdbId) {
             setResolvedImdbId(String(data.resolvedImdbId));
           }
           if (data.availability && typeof data.availability === 'object') {
@@ -289,19 +290,19 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       try {
         let finalTmdb = tmdbQuery;
         if (!finalTmdb && imdbQuery.startsWith('tt')) {
-          const tId = await resolveTmdbId(imdbQuery);
+          const tId = await resolveTmdbId(imdbQuery, isTv ? 'series' : 'movie');
           if (tId) finalTmdb = String(tId);
         }
-        if (isMounted && finalTmdb && finalTmdb !== resolvedTmdbId) {
+        if (isMounted && String(activeItem.id) === expectedItemId && finalTmdb) {
           setResolvedTmdbId(finalTmdb);
         }
         if (!imdbQuery && finalTmdb) {
           const imdb = await fetchImdbId(finalTmdb, isTv ? 'series' : 'movie');
-          if (isMounted && imdb) setResolvedImdbId(imdb);
+          if (isMounted && String(activeItem.id) === expectedItemId && imdb) setResolvedImdbId(imdb);
         }
       } catch {}
 
-      if (isMounted) setIsResolving(false);
+      if (isMounted && String(activeItem.id) === expectedItemId) setIsResolving(false);
     }
 
     if (!tmdbQuery || !imdbQuery || !serverAvailabilityRef.current) {
@@ -313,7 +314,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [activeItem.id, isTv, season, episode, currentServer]);
+  }, [activeItem.id, activeItem.type, isTv, season, episode, currentServer, initialImdbId]);
 
   // Clear loading spinner if iframe doesn't trigger onLoad quickly (without switching server)
   useEffect(() => {
@@ -596,7 +597,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
           {!isResolving && currentServer === '1' && (resolvedTmdbId || activeItem.id) ? (
             <CustomHlsPlayer
+              key={`${isTv ? 'tv' : 'movie'}-${String(resolvedTmdbId || activeItem.id)}`}
               tmdbId={String(resolvedTmdbId || activeItem.id)}
+              imdbId={resolvedImdbId || undefined}
               title={activeItem.title}
               mediaType={isTv ? 'tv' : 'movie'}
               season={season}

@@ -481,6 +481,37 @@ function formatNxshaLabel(provider: string, rawLabel?: string, rawQuality?: stri
   return clean || `${provider.toUpperCase()} HD`;
 }
 
+function isNxshaUrlCompatible(
+  rawUrl: string,
+  isTv: boolean,
+  tmdbId: string,
+  season: number,
+  episode: number
+): boolean {
+  try {
+    const pathname = new URL(rawUrl).pathname;
+    const isMoviePath = /\/movies\/\d+/i.test(pathname);
+    const isTvPath = /\/(?:tv|series)\/\d+/i.test(pathname);
+    if (isTv && isMoviePath) return false;
+    if (!isTv && isTvPath) return false;
+
+    const idMatch = pathname.match(/\/(?:movies|tv|series|animes\/tv|animes\/movies)\/(\d+)(?:[-/]|$)/i);
+    if (idMatch && idMatch[1] && /^\d+$/.test(tmdbId) && idMatch[1] !== String(tmdbId)) {
+      return false;
+    }
+
+    if (isTv) {
+      const seMatch = pathname.match(/\/S0*(\d+)\/E0*(\d+)(?:\/|$)/i);
+      if (seMatch) {
+        if (Number(seMatch[1]) !== season || Number(seMatch[2]) !== episode) {
+          return false;
+        }
+      }
+    }
+  } catch {}
+  return true;
+}
+
 async function resolveNxshaSources(
   tmdbId: string,
   isTv: boolean,
@@ -539,6 +570,15 @@ async function resolveNxshaSources(
     if (!decrypted) {
       return { sources: [], decryptFailed: true };
     }
+    if (decrypted?.tmdbId && /^\d+$/.test(String(decrypted.tmdbId)) && String(decrypted.tmdbId) !== String(tmdbId)) {
+      return { sources: [], decryptFailed: false };
+    }
+    if (decrypted?.type) {
+      const returnedIsTv = String(decrypted.type).toLowerCase() === "tv";
+      if (returnedIsTv !== isTv) {
+        return { sources: [], decryptFailed: false };
+      }
+    }
     const rawList: any[] = Array.isArray(decrypted?.sources) ? decrypted.sources : [];
     const usable = rawList.filter(
       (s) =>
@@ -546,7 +586,8 @@ async function resolveNxshaSources(
         typeof s.url === "string" &&
         !s.isEmbed &&
         String(s.type || "").toLowerCase() !== "embed" &&
-        isSafeExternalHttpUrl(s.url.trim())
+        isSafeExternalHttpUrl(s.url.trim()) &&
+        isNxshaUrlCompatible(s.url.trim(), isTv, tmdbId, season, episode)
     );
     if (usable.length === 0) return { sources: [], decryptFailed: false };
 
@@ -898,13 +939,49 @@ async function resolveBackupSources(
 
 const CUSTOM_STREAM_CACHE_TTL_MS = 90 * 1000;
 const customStreamResolveCache = new Map<string, { payload: any; timestamp: number }>();
+const tmdbToImdbCache = new Map<string, { imdbId: string; timestamp: number }>();
+
+async function lookupImdbIdForTmdb(
+  tmdbId: string,
+  isTv: boolean,
+  tmdbApiKey: string
+): Promise<string> {
+  if (!tmdbId || !/^\d+$/.test(tmdbId) || !tmdbApiKey) return "";
+  const key = `${isTv ? "tv" : "movie"}:${tmdbId}`;
+  const cached = tmdbToImdbCache.get(key);
+  if (cached && Date.now() - cached.timestamp < 6 * 60 * 60 * 1000) {
+    return cached.imdbId;
+  }
+  try {
+    const extRes = await fetchWithTimeout(
+      `https://api.themoviedb.org/3/${isTv ? "tv" : "movie"}/${encodeURIComponent(tmdbId)}/external_ids?api_key=${tmdbApiKey}`,
+      {},
+      1400
+    );
+    if (extRes.ok) {
+      const extData: any = await extRes.json();
+      const resolved = typeof extData?.imdb_id === "string" && extData.imdb_id.startsWith("tt")
+        ? extData.imdb_id.trim()
+        : "";
+      if (resolved) {
+        if (tmdbToImdbCache.size > 500) {
+          const first = tmdbToImdbCache.keys().next().value;
+          if (first) tmdbToImdbCache.delete(first);
+        }
+        tmdbToImdbCache.set(key, { imdbId: resolved, timestamp: Date.now() });
+        return resolved;
+      }
+    }
+  } catch {}
+  return "";
+}
 
 export async function handleCustomPlayerStreamResolve(
   url: URL,
   tmdbApiKey = ""
 ): Promise<Response> {
   const rawType = (url.searchParams.get("type") || "movie").toLowerCase();
-  const isTv = rawType === "tv" || rawType === "series" || rawType === "shows";
+  const isTv = rawType === "tv" || rawType === "series" || rawType === "shows" || rawType === "anime";
   let tmdbId = (url.searchParams.get("tmdbId") || url.searchParams.get("tmdb") || "").trim();
   let imdbId = (url.searchParams.get("imdbId") || "").trim();
   const season = Math.max(1, Number(url.searchParams.get("s") || url.searchParams.get("season")) || 1);
@@ -937,12 +1014,16 @@ export async function handleCustomPlayerStreamResolve(
     return jsonRes({ available: false, error: "Missing TMDB ID" }, 400);
   }
 
-  const cacheKey = `${isTv ? "tv" : "movie"}:${tmdbId}:${season}:${episode}`;
+  const cacheKey = `v2:${isTv ? "tv" : "movie"}:${tmdbId}:${season}:${episode}`;
   if (!bypassCache) {
     const cached = customStreamResolveCache.get(cacheKey);
     if (cached && Date.now() - cached.timestamp < CUSTOM_STREAM_CACHE_TTL_MS) {
       return jsonRes(cached.payload, 200, "no-cache, no-store, must-revalidate");
     }
+  }
+
+  if (!imdbId && tmdbApiKey) {
+    imdbId = await lookupImdbIdForTmdb(tmdbId, isTv, tmdbApiKey);
   }
 
   // Kick off all providers in parallel; do not block fast HLS streams on slow cold-starting Render dynos

@@ -1746,12 +1746,18 @@ export const fetchContentItemById = async (id: string, type: 'movie' | 'series' 
   }
 };
 
-export const resolveTmdbId = async (externalId: string): Promise<number | null> => {
+export const resolveTmdbId = async (
+  externalId: string,
+  preferredType?: 'movie' | 'series' | 'tv' | 'anime' | string
+): Promise<number | null> => {
   if (!externalId) return null;
   if (!isNaN(Number(externalId))) return Number(externalId);
   try {
     const data = await cachedFetch(`${BASE_URL}/find/${externalId}?api_key=${API_KEY}&external_source=imdb_id`);
-    const match = data.movie_results?.[0] || data.tv_results?.[0];
+    const isTv = preferredType === 'series' || preferredType === 'tv' || preferredType === 'anime' || preferredType === 'shows';
+    const match = isTv
+      ? (data.tv_results?.[0] || data.movie_results?.[0])
+      : (data.movie_results?.[0] || data.tv_results?.[0]);
     return match ? match.id : null;
   } catch {
     return null;

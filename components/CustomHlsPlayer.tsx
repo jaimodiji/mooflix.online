@@ -16,11 +16,18 @@ import {
   Check,
   X,
   RefreshCw,
+  ChevronLeft,
   ChevronRight,
   ChevronDown,
   Server,
   AudioLines,
   Layers,
+  PictureInPicture2,
+  Ratio,
+  Crop,
+  MoveHorizontal,
+  Loader2,
+  FastForward,
 } from 'lucide-react';
 import { Episode } from '../types';
 import { fetchExtendedDetails, fetchEpisodes } from '../services/tmdbService';
@@ -39,6 +46,7 @@ export interface PlayerServerOption {
 
 export interface CustomHlsPlayerProps {
   tmdbId: string;
+  imdbId?: string;
   title: string;
   mediaType: 'movie' | 'tv';
   season?: number;
@@ -102,6 +110,16 @@ function inferStreamType(src: StreamSourceOption): 'hls' | 'mp4' {
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const RESUME_STORAGE_PREFIX = 'mooflix_resume_v1';
+const SCALE_MODE_STORAGE_KEY = 'mooflix_player_scale_mode';
+
+type VideoScaleMode = 'fit' | 'crop' | 'stretch';
+
+const SCALE_MODE_ORDER: VideoScaleMode[] = ['fit', 'crop', 'stretch'];
+const SCALE_MODE_META: Record<VideoScaleMode, { label: string; className: string }> = {
+  fit: { label: 'Fit', className: 'object-contain' },
+  crop: { label: 'Crop', className: 'object-cover' },
+  stretch: { label: 'Stretch', className: 'object-fill' },
+};
 
 function formatClock(totalSeconds: number): string {
   if (!Number.isFinite(totalSeconds) || totalSeconds < 0) return '0:00';
@@ -248,6 +266,7 @@ type ActiveMenu = 'none' | 'quality' | 'audio' | 'subtitles' | 'streams' | 'spee
 
 export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   tmdbId,
+  imdbId,
   title,
   mediaType,
   season = 1,
@@ -290,6 +309,19 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [isPipActive, setIsPipActive] = useState<boolean>(false);
+  const [scaleMode, setScaleMode] = useState<VideoScaleMode>(() => {
+    try {
+      const saved = localStorage.getItem(SCALE_MODE_STORAGE_KEY) as VideoScaleMode | null;
+      return saved && saved in SCALE_MODE_META ? saved : 'fit';
+    } catch {
+      return 'fit';
+    }
+  });
+  const [creditsCountdown, setCreditsCountdown] = useState<number | null>(null);
+  const autoSkipCancelledForEpRef = useRef<boolean>(false);
+  const introSkippedForEpRef = useRef<boolean>(false);
+  const revealedSkipSceneRef = useRef<'intro' | 'credits' | null>(null);
 
   // Overlays & popovers
   const [controlsVisible, setControlsVisible] = useState<boolean>(true);
@@ -463,6 +495,9 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       type: mediaType,
       tmdbId: String(tmdbId),
     });
+    if (imdbId && /^tt\d+$/i.test(imdbId)) {
+      params.set('imdbId', imdbId);
+    }
     if (mediaType === 'tv') {
       params.set('s', String(season));
       params.set('e', String(episode));
@@ -528,6 +563,9 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           type: mediaType,
           tmdbId: String(tmdbId),
         });
+        if (imdbId && /^tt\d+$/i.test(imdbId)) {
+          params.set('imdbId', imdbId);
+        }
         if (mediaType === 'tv') {
           params.set('s', String(season));
           params.set('e', String(episode));
@@ -694,6 +732,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
             videoEl.muted = userExplicitMuteRef.current;
             setIsMuted(userExplicitMuteRef.current);
             setIsPlaying(false);
+            setIsBuffering(false);
             setControlsVisible(true);
             showToast('Tap Play to start with sound');
           }
@@ -1239,14 +1278,14 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
   const togglePlayPause = useCallback(() => {
     const v = videoRef.current;
-    if (!v) return;
+    if (!v || streamStatus !== 'ready') return;
     if (v.paused) {
       v.play().catch(() => {});
     } else {
       v.pause();
     }
     revealControls();
-  }, [revealControls]);
+  }, [revealControls, streamStatus]);
 
   const seekBy = useCallback(
     (deltaSeconds: number) => {
@@ -1353,6 +1392,225 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     }
     revealControls();
   }, [revealControls]);
+
+  // Sync Picture-in-Picture events
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    const onEnterPip = () => setIsPipActive(true);
+    const onLeavePip = () => setIsPipActive(false);
+    v.addEventListener('enterpictureinpicture', onEnterPip);
+    v.addEventListener('leavepictureinpicture', onLeavePip);
+    return () => {
+      v.removeEventListener('enterpictureinpicture', onEnterPip);
+      v.removeEventListener('leavepictureinpicture', onLeavePip);
+    };
+  }, []);
+
+  const handleTogglePip = useCallback(async () => {
+    const v = videoRef.current as (HTMLVideoElement & {
+      webkitSetPresentationMode?: (mode: 'inline' | 'picture-in-picture' | 'fullscreen') => void;
+      webkitPresentationMode?: string;
+      webkitSupportsPresentationMode?: (mode: string) => boolean;
+    }) | null;
+    if (!v) return;
+    try {
+      const docAny = document as any;
+      if (docAny.pictureInPictureElement) {
+        await docAny.exitPictureInPicture();
+        setIsPipActive(false);
+        return;
+      }
+      if (typeof v.requestPictureInPicture === 'function' && docAny.pictureInPictureEnabled !== false) {
+        await v.requestPictureInPicture();
+        setIsPipActive(true);
+        return;
+      }
+      if (
+        typeof v.webkitSupportsPresentationMode === 'function' &&
+        v.webkitSupportsPresentationMode('picture-in-picture') &&
+        typeof v.webkitSetPresentationMode === 'function'
+      ) {
+        const nextMode = v.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture';
+        v.webkitSetPresentationMode(nextMode);
+        setIsPipActive(nextMode === 'picture-in-picture');
+        return;
+      }
+      showToast('Picture-in-Picture is not supported here');
+    } catch {
+      showToast('Unable to toggle Picture-in-Picture');
+    } finally {
+      revealControls();
+    }
+  }, [revealControls, showToast]);
+
+  const handleCycleScaleMode = useCallback(() => {
+    setScaleMode((prev) => {
+      const nextIdx = (SCALE_MODE_ORDER.indexOf(prev) + 1) % SCALE_MODE_ORDER.length;
+      const next = SCALE_MODE_ORDER[nextIdx];
+      try {
+        localStorage.setItem(SCALE_MODE_STORAGE_KEY, next);
+      } catch {}
+      showToast(`Screen: ${SCALE_MODE_META[next].label}`);
+      return next;
+    });
+    revealControls();
+  }, [revealControls, showToast]);
+
+  // Series Prev / Next Episode targets (supports multi-season transitions)
+  const regularSeasons = React.useMemo(
+    () =>
+      [...seasons]
+        .filter((s) => s.seasonNumber >= 1)
+        .sort((a, b) => a.seasonNumber - b.seasonNumber),
+    [seasons]
+  );
+
+  const prevEpisodeTarget = React.useMemo<{ season: number; episode: number } | null>(() => {
+    if (mediaType !== 'tv' || !onEpisodeSelect) return null;
+    if (episode > 1) {
+      return { season, episode: episode - 1 };
+    }
+    const prevSeason = [...regularSeasons]
+      .reverse()
+      .find((s) => s.seasonNumber < season);
+    if (prevSeason) {
+      return {
+        season: prevSeason.seasonNumber,
+        episode: Math.max(1, prevSeason.episodeCount || 1),
+      };
+    }
+    return null;
+  }, [mediaType, onEpisodeSelect, season, episode, regularSeasons]);
+
+  const nextEpisodeTarget = React.useMemo<{ season: number; episode: number } | null>(() => {
+    if (mediaType !== 'tv' || !onEpisodeSelect) return null;
+    const currentSeasonMeta = seasons.find((s) => s.seasonNumber === season);
+    if (
+      !currentSeasonMeta ||
+      currentSeasonMeta.episodeCount <= 0 ||
+      episode < currentSeasonMeta.episodeCount
+    ) {
+      return { season, episode: episode + 1 };
+    }
+    const nextSeason = regularSeasons.find((s) => s.seasonNumber > season);
+    if (nextSeason) {
+      return { season: nextSeason.seasonNumber, episode: 1 };
+    }
+    return null;
+  }, [mediaType, onEpisodeSelect, season, episode, seasons, regularSeasons]);
+
+  // Reset per-episode intro/credits skip tracking when episode changes
+  useEffect(() => {
+    autoSkipCancelledForEpRef.current = false;
+    introSkippedForEpRef.current = false;
+    revealedSkipSceneRef.current = null;
+    setCreditsCountdown(null);
+  }, [tmdbId, season, episode]);
+
+  const handlePrevEpisode = useCallback(() => {
+    if (!prevEpisodeTarget || !onEpisodeSelect) return;
+    setActiveMenu('none');
+    setHoverSeek(null);
+    setCreditsCountdown(null);
+    autoSkipCancelledForEpRef.current = false;
+    introSkippedForEpRef.current = false;
+    revealedSkipSceneRef.current = null;
+    onEpisodeSelect(prevEpisodeTarget.season, prevEpisodeTarget.episode);
+    showToast(`Playing S${prevEpisodeTarget.season} E${prevEpisodeTarget.episode}`);
+  }, [prevEpisodeTarget, onEpisodeSelect, showToast]);
+
+  const handleNextEpisode = useCallback(() => {
+    if (!nextEpisodeTarget || !onEpisodeSelect) return;
+    setActiveMenu('none');
+    setHoverSeek(null);
+    setCreditsCountdown(null);
+    autoSkipCancelledForEpRef.current = false;
+    introSkippedForEpRef.current = false;
+    revealedSkipSceneRef.current = null;
+    onEpisodeSelect(nextEpisodeTarget.season, nextEpisodeTarget.episode);
+    showToast(`Playing S${nextEpisodeTarget.season} E${nextEpisodeTarget.episode}`);
+  }, [nextEpisodeTarget, onEpisodeSelect, showToast]);
+
+  // Intro & Credit scene detection for contextual "Skip" button
+  const introEndSeconds =
+    duration >= 180 ? Math.min(90, duration * 0.25) : 0;
+
+  const activeSkipMode: 'intro' | 'credits' | null = React.useMemo(() => {
+    if (streamStatus !== 'ready' || mediaType !== 'tv' || duration < 180) {
+      return null;
+    }
+    if (
+      !introSkippedForEpRef.current &&
+      currentTime >= 3 &&
+      currentTime < introEndSeconds
+    ) {
+      return 'intro';
+    }
+    const remaining = duration - currentTime;
+    if (nextEpisodeTarget && remaining > 0.5 && remaining <= 45) {
+      return 'credits';
+    }
+    return null;
+  }, [
+    streamStatus,
+    mediaType,
+    duration,
+    currentTime,
+    introEndSeconds,
+    nextEpisodeTarget,
+  ]);
+
+  // Reveal controls briefly when entering an intro or credit scene so the Skip button is noticeable
+  useEffect(() => {
+    if (!activeSkipMode) {
+      revealedSkipSceneRef.current = null;
+      return;
+    }
+    if (revealedSkipSceneRef.current !== activeSkipMode) {
+      revealedSkipSceneRef.current = activeSkipMode;
+      revealControls();
+    }
+  }, [activeSkipMode, revealControls]);
+
+  const handleContextSkip = useCallback(() => {
+    const v = videoRef.current;
+    if (!activeSkipMode || !v) return;
+    if (activeSkipMode === 'intro') {
+      const target = Math.min(Math.max(0, (v.duration || duration) - 5), introEndSeconds);
+      v.currentTime = target;
+      setCurrentTime(target);
+      lastGoodTimeRef.current = target;
+      introSkippedForEpRef.current = true;
+      showToast('Skipped Intro');
+      revealControls();
+      return;
+    }
+    if (activeSkipMode === 'credits') {
+      handleNextEpisode();
+    }
+  }, [activeSkipMode, duration, introEndSeconds, showToast, revealControls, handleNextEpisode]);
+
+  // 5-second post-credits next-episode countdown loop
+  useEffect(() => {
+    if (creditsCountdown === null) return;
+    if (
+      mediaType !== 'tv' ||
+      !nextEpisodeTarget ||
+      autoSkipCancelledForEpRef.current
+    ) {
+      setCreditsCountdown(null);
+      return;
+    }
+    if (creditsCountdown <= 0) {
+      handleNextEpisode();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setCreditsCountdown((c) => (c === null ? null : c - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [creditsCountdown, mediaType, nextEpisodeTarget, handleNextEpisode]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -1503,6 +1761,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     Boolean(currentActiveSource) &&
     inferStreamType(currentActiveSource) === 'mp4' &&
     /^https?:\/\//i.test(currentActiveSource.url);
+  const isPlayLoading = streamStatus === 'loading' || (isBuffering && isPlaying);
 
   return (
     <div
@@ -1520,7 +1779,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         playsInline
         preload="auto"
         crossOrigin={isDirectExternalMp4 ? undefined : 'anonymous'}
-        className="w-full h-full object-contain bg-black"
+        className={`w-full h-full bg-black ${SCALE_MODE_META[scaleMode].className}`}
         onLoadedMetadata={(e) => {
           const v = e.currentTarget;
           if (Number.isFinite(v.duration) && v.duration > 0) {
@@ -1569,6 +1828,10 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
               }
             } catch {}
 
+            if (!v.ended && creditsCountdown !== null && d - t > 4) {
+              setCreditsCountdown(null);
+            }
+
             const now = Date.now();
             if (now - lastSavedClockRef.current >= 4000) {
               lastSavedClockRef.current = now;
@@ -1612,6 +1875,13 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           const v = e.currentTarget;
           saveResumeTime(mediaType, tmdbId, season, episode, v.duration || v.currentTime, v.duration);
           onProgressUpdate?.(season, episode, 100);
+          if (
+            mediaType === 'tv' &&
+            nextEpisodeTarget &&
+            !autoSkipCancelledForEpRef.current
+          ) {
+            setCreditsCountdown(5);
+          }
         }}
       >
         {externalSubTracks.map((track) => (
@@ -1624,13 +1894,6 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           />
         ))}
       </video>
-
-      {/* Rebuffering Spinner only after playback has started — never block initial Play with "Loading stream..." */}
-      {streamStatus === 'ready' && isBuffering && isPlaying && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
-          <div className="w-10 h-10 rounded-full border-2 border-white/25 border-t-white animate-spin" />
-        </div>
-      )}
 
       {/* Error Recovery State */}
       {streamStatus === 'error' && (
@@ -1695,6 +1958,47 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           </span>
         </div>
       )}
+
+      {/* Post-Credits 5-Second Next Episode Countdown Card */}
+      {streamStatus === 'ready' &&
+        mediaType === 'tv' &&
+        creditsCountdown !== null &&
+        nextEpisodeTarget &&
+        activeMenu === 'none' &&
+        !isEpisodeDrawerOpen && (
+          <div
+            data-player-ui="true"
+            onClick={(e) => e.stopPropagation()}
+            className="absolute right-3 sm:right-5 bottom-[124px] sm:bottom-[142px] z-40 rounded-xl bg-black/90 backdrop-blur-xl border border-white/25 px-3.5 py-2.5 shadow-2xl flex items-center gap-3 text-white max-w-[calc(100vw-24px)]"
+          >
+            <div className="min-w-0">
+              <div className="text-[11px] text-white/65 font-medium">
+                Credits finished · Up Next
+              </div>
+              <div className="text-xs sm:text-sm font-semibold tabular-nums truncate">
+                Next S{nextEpisodeTarget.season} · E{nextEpisodeTarget.episode} in {creditsCountdown}s
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleNextEpisode}
+              className="min-h-[34px] px-2.5 rounded-lg bg-white text-black hover:bg-white/90 text-xs font-semibold transition cursor-pointer shrink-0 whitespace-nowrap active:scale-95"
+            >
+              Play Now
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                autoSkipCancelledForEpRef.current = true;
+                setCreditsCountdown(null);
+              }}
+              aria-label="Cancel next episode autoplay"
+              className="min-w-[32px] min-h-[32px] rounded-lg bg-white/10 hover:bg-white/20 text-white/80 flex items-center justify-center transition cursor-pointer shrink-0"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
 
       {/* WHITE CONTROLS OVERLAY */}
       <div
@@ -1882,10 +2186,16 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                 e.stopPropagation();
                 togglePlayPause();
               }}
-              aria-label={isPlaying ? 'Pause' : 'Play'}
+              aria-label={isPlayLoading ? 'Loading stream' : isPlaying ? 'Pause' : 'Play'}
               className="w-12 h-12 sm:w-16 sm:h-16 rounded-full bg-white text-black hover:bg-white/90 flex items-center justify-center shadow-2xl transition active:scale-95 cursor-pointer"
             >
-              {isPlaying ? <Pause size={22} fill="currentColor" /> : <Play size={22} fill="currentColor" className="ml-0.5" />}
+              {isPlayLoading ? (
+                <Loader2 size={24} className="animate-spin" />
+              ) : isPlaying ? (
+                <Pause size={22} fill="currentColor" />
+              ) : (
+                <Play size={22} fill="currentColor" className="ml-0.5" />
+              )}
             </button>
 
             <button
@@ -1927,6 +2237,55 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                 </span>
               )}
             </div>
+
+            {/* Series Controls Above Timeline: Prev (Left), Contextual Skip + Next (Right) */}
+            {mediaType === 'tv' && (
+              <div className="flex items-center justify-between gap-2 px-0.5 mb-0.5">
+                <button
+                  type="button"
+                  onClick={handlePrevEpisode}
+                  disabled={!prevEpisodeTarget}
+                  aria-label="Previous episode"
+                  className={`min-h-[34px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-lg border text-xs sm:text-sm font-semibold flex items-center gap-1 transition whitespace-nowrap shrink-0 ${
+                    prevEpisodeTarget
+                      ? 'bg-white/15 hover:bg-white/25 border-white/25 text-white cursor-pointer active:scale-95'
+                      : 'bg-white/5 border-white/10 text-white/35 cursor-not-allowed'
+                  }`}
+                >
+                  <ChevronLeft size={15} />
+                  <span>Prev</span>
+                </button>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {activeSkipMode && (
+                    <button
+                      type="button"
+                      onClick={handleContextSkip}
+                      aria-label={activeSkipMode === 'intro' ? 'Skip intro' : 'Skip credits'}
+                      className="min-h-[34px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-lg border border-white bg-white text-black hover:bg-white/90 text-xs sm:text-sm font-semibold flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0 active:scale-95 shadow-lg"
+                    >
+                      <FastForward size={14} />
+                      <span>Skip</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleNextEpisode}
+                    disabled={!nextEpisodeTarget}
+                    aria-label="Next episode"
+                    className={`min-h-[34px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-lg border text-xs sm:text-sm font-semibold flex items-center gap-1 transition whitespace-nowrap shrink-0 ${
+                      nextEpisodeTarget
+                        ? 'bg-white/15 hover:bg-white/25 border-white/25 text-white cursor-pointer active:scale-95'
+                        : 'bg-white/5 border-white/10 text-white/35 cursor-not-allowed'
+                    }`}
+                  >
+                    <span>Next</span>
+                    <ChevronRight size={15} />
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Interactive White Scrubber Bar with Visual Frame Preview */}
             <div
@@ -2019,10 +2378,16 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                 <button
                   type="button"
                   onClick={togglePlayPause}
-                  aria-label={isPlaying ? 'Pause' : 'Play'}
-                  className="min-w-[40px] min-h-[40px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-lg text-white hover:bg-white/15 transition cursor-pointer shrink-0"
+                  aria-label={isPlayLoading ? 'Loading stream' : isPlaying ? 'Pause' : 'Play'}
+                  className="min-w-[34px] min-h-[36px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-lg text-white hover:bg-white/15 transition cursor-pointer shrink-0"
                 >
-                  {isPlaying ? <Pause size={19} fill="currentColor" /> : <Play size={19} fill="currentColor" />}
+                  {isPlayLoading ? (
+                    <Loader2 size={18} className="animate-spin" />
+                  ) : isPlaying ? (
+                    <Pause size={18} fill="currentColor" />
+                  ) : (
+                    <Play size={18} fill="currentColor" />
+                  )}
                 </button>
 
                 {/* Volume Control */}
@@ -2031,9 +2396,9 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                     type="button"
                     onClick={handleToggleMute}
                     aria-label={isMuted ? 'Unmute' : 'Mute'}
-                    className="min-w-[40px] min-h-[40px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-lg text-white hover:bg-white/15 transition cursor-pointer"
+                    className="min-w-[34px] min-h-[36px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-lg text-white hover:bg-white/15 transition cursor-pointer"
                   >
-                    {isMuted || volume === 0 ? <VolumeX size={19} /> : <Volume2 size={19} />}
+                    {isMuted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
                   </button>
                   <input
                     type="range"
@@ -2055,7 +2420,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                 </div>
               </div>
 
-              {/* Right Cluster: Separate Audio, CC, Speed, Quality, Fullscreen */}
+              {/* Right Cluster: Separate Audio, CC, Speed, Quality, Fit/Crop/Stretch, PiP, Fullscreen */}
               <div className="relative flex items-center gap-0.5 sm:gap-1.5 shrink-0">
                 {/* Separate Audio Track Button */}
                 <button
@@ -2065,12 +2430,12 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                     setActiveMenu((m) => (m === 'audio' ? 'none' : 'audio'));
                   }}
                   aria-label="Audio Language"
-                  className={`min-w-[40px] min-h-[40px] sm:min-h-[44px] px-2 sm:px-2.5 rounded-lg text-white hover:bg-white/15 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`min-w-[34px] min-h-[36px] sm:min-h-[44px] px-1.5 sm:px-2.5 rounded-lg text-white hover:bg-white/15 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
                     activeMenu === 'audio' ? 'bg-white/20' : ''
                   }`}
                 >
-                  <AudioLines size={17} />
-                  <span className="hidden sm:inline">Audio</span>
+                  <AudioLines size={16} />
+                  <span className="hidden md:inline">Audio</span>
                 </button>
 
                 {/* Separate Subtitles Button */}
@@ -2081,12 +2446,12 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                     setActiveMenu((m) => (m === 'subtitles' ? 'none' : 'subtitles'));
                   }}
                   aria-label="Subtitles"
-                  className={`min-w-[40px] min-h-[40px] sm:min-h-[44px] px-2 sm:px-2.5 rounded-lg text-white hover:bg-white/15 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`min-w-[34px] min-h-[36px] sm:min-h-[44px] px-1.5 sm:px-2.5 rounded-lg text-white hover:bg-white/15 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
                     activeMenu === 'subtitles' || selectedSubtitleId !== 'off' ? 'bg-white/20' : ''
                   }`}
                 >
-                  <Captions size={18} />
-                  <span className="hidden sm:inline">CC</span>
+                  <Captions size={17} />
+                  <span className="hidden md:inline">CC</span>
                 </button>
 
                 {/* Speed Selector (always placed right next to Video Quality) */}
@@ -2097,9 +2462,9 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                     setActiveMenu((m) => (m === 'speed' ? 'none' : 'speed'));
                   }}
                   aria-label="Playback speed"
-                  className="min-w-[44px] min-h-[40px] sm:min-h-[44px] px-2 sm:px-2.5 rounded-lg text-white hover:bg-white/15 flex items-center justify-center gap-1 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0"
+                  className="min-w-[40px] min-h-[36px] sm:min-h-[44px] px-1.5 sm:px-2.5 rounded-lg text-white hover:bg-white/15 flex items-center justify-center gap-1 text-[11px] sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <Gauge size={17} />
+                  <Gauge size={16} />
                   <span className="tabular-nums">{playbackRate}x</span>
                 </button>
 
@@ -2111,10 +2476,43 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                     setActiveMenu((m) => (m === 'quality' ? 'none' : 'quality'));
                   }}
                   aria-label="Video quality"
-                  className="min-w-[40px] min-h-[40px] sm:min-h-[44px] px-2 sm:px-2.5 rounded-lg text-white hover:bg-white/15 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0"
+                  className="min-w-[34px] min-h-[36px] sm:min-h-[44px] px-1.5 sm:px-2.5 rounded-lg text-white hover:bg-white/15 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <SlidersHorizontal size={17} />
+                  <SlidersHorizontal size={16} />
                   <span className="hidden sm:inline tabular-nums">{activeQualityLabel}</span>
+                </button>
+
+                {/* Aspect / Scale Mode Cycle Button: Fit / Crop / Stretch (icon-only) */}
+                <button
+                  type="button"
+                  onClick={handleCycleScaleMode}
+                  aria-label={`Screen mode: ${SCALE_MODE_META[scaleMode].label}`}
+                  title={`Screen: ${SCALE_MODE_META[scaleMode].label} (Fit / Crop / Stretch)`}
+                  className={`min-w-[34px] min-h-[36px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-lg text-white hover:bg-white/15 transition cursor-pointer shrink-0 ${
+                    scaleMode !== 'fit' ? 'bg-white/20' : ''
+                  }`}
+                >
+                  {scaleMode === 'fit' ? (
+                    <Ratio size={16} />
+                  ) : scaleMode === 'crop' ? (
+                    <Crop size={16} />
+                  ) : (
+                    <MoveHorizontal size={16} />
+                  )}
+                </button>
+
+                {/* Picture-in-Picture (PiP) Button */}
+                <button
+                  type="button"
+                  onClick={handleTogglePip}
+                  aria-label={isPipActive ? 'Exit Picture in Picture' : 'Picture in Picture'}
+                  title="Picture in Picture"
+                  className={`min-w-[34px] min-h-[36px] sm:min-w-[44px] sm:min-h-[44px] px-1.5 sm:px-2.5 rounded-lg text-white hover:bg-white/15 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
+                    isPipActive ? 'bg-white/20' : ''
+                  }`}
+                >
+                  <PictureInPicture2 size={17} />
+                  <span className="hidden lg:inline">PiP</span>
                 </button>
 
                 {/* Fullscreen */}
@@ -2122,9 +2520,9 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                   type="button"
                   onClick={handleToggleFullscreen}
                   aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-                  className="min-w-[40px] min-h-[40px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-lg text-white hover:bg-white/15 transition cursor-pointer shrink-0"
+                  className="min-w-[34px] min-h-[36px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-lg text-white hover:bg-white/15 transition cursor-pointer shrink-0"
                 >
-                  {isFullscreen ? <Minimize size={19} /> : <Maximize size={19} />}
+                  {isFullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
                 </button>
 
                 {/* POPOVER: Playback Speed */}
