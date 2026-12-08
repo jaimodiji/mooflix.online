@@ -115,66 +115,19 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
 
       try {
         failedServersRef.current.add(failedServer);
-        const tmdbVal = resolvedTmdbRef.current || (String(rawId).startsWith('tt') ? '' : String(rawId));
-        let imdbVal = resolvedImdbRef.current || (String(rawId).startsWith('tt') ? String(rawId) : '');
-
-        if (failedServer === '1') {
-          if ((!imdbVal || !imdbVal.startsWith('tt')) && tmdbVal && !failedServersRef.current.has('3')) {
-            try {
-              const lookup = await Promise.race([
-                fetchImdbId(tmdbVal, mediaType),
-                new Promise<string | null>((resolve) => setTimeout(() => resolve(null), 1200)),
-              ]);
-              if (lookup && String(lookup).startsWith('tt')) {
-                imdbVal = String(lookup).trim();
-                if (isMountedRef.current) setResolvedImdbId(imdbVal);
-              }
-            } catch {}
-          }
-
-          if (!isMountedRef.current || currentServerRef.current !== '1') return;
-
-          const play4uBlocked = serverAvailabilityRef.current?.['3'] === false;
-          if (!play4uBlocked && imdbVal && imdbVal.startsWith('tt') && !failedServersRef.current.has('3')) {
-            setServerError(null);
-            setIsServerMenuOpen(false);
-            setCurrentServer('3');
-            setLoading(true);
-            setIframeKey((k) => k + 1);
-            triggerSwitchNotice('Server 1 unavailable — switched to Server 2');
-            return;
-          }
-
-          if (tmdbVal && !failedServersRef.current.has('4')) {
-            setServerError(null);
-            setIsServerMenuOpen(false);
-            setCurrentServer('4');
-            setLoading(true);
-            setIframeKey((k) => k + 1);
-            triggerSwitchNotice('Server 1 unavailable — switched to Server 3');
-            return;
-          }
-        } else if (failedServer === '3') {
-          if (tmdbVal && !failedServersRef.current.has('4')) {
-            setServerError(null);
-            setIsServerMenuOpen(false);
-            setCurrentServer('4');
-            setLoading(true);
-            setIframeKey((k) => k + 1);
-            triggerSwitchNotice('Server 2 unavailable — switched to Server 3');
-            return;
-          }
-        }
-
         setLoading(false);
+        // Never auto-switch servers. Let the user manually pick Server 2 or Server 3.
         if (failedServer !== '1') {
-          setServerError(fallbackError || 'Unable to load stream. Select another server in the top-right.');
+          setServerError(
+            fallbackError ||
+              `${SERVERS.find((s) => s.id === failedServer)?.name || 'This server'} is unavailable for this title. Please switch to another server.`
+          );
         }
       } finally {
         failoverBusyRef.current = false;
       }
     },
-    [rawId, mediaType, triggerSwitchNotice]
+    []
   );
 
   // Resolve IDs and metadata cleanly when title or episode changes
@@ -351,7 +304,7 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
     >
       {/* Upper Player Viewport */}
       <div className="relative flex-1 min-h-0 w-full bg-black overflow-hidden flex items-center justify-center">
-        {/* Floating Embed Share Button at Far Top-Right */}
+        {/* Floating Embed Share Button at Far Top-Right (iOS 27 Liquid Glass) */}
         <button
           type="button"
           onClick={() => setShowShareModal(true)}
@@ -359,7 +312,7 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
             top: 'max(10px, env(safe-area-inset-top, 10px))',
             right: 'max(10px, env(safe-area-inset-right, 10px))',
           }}
-          className="absolute z-40 w-[38px] h-[38px] sm:w-[42px] sm:h-[42px] rounded-lg bg-black/65 hover:bg-white/20 active:scale-95 text-neutral-200 hover:text-white border border-white/20 flex items-center justify-center transition-all cursor-pointer backdrop-blur-md"
+          className="absolute z-40 w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-white/[0.11] hover:bg-white/[0.2] active:scale-95 text-white border border-white/20 shadow-[0_8px_24px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.22)] flex items-center justify-center transition-all cursor-pointer backdrop-blur-2xl"
           title="Embed Code"
           aria-label="Embed Code"
         >
@@ -372,14 +325,14 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
             className="absolute z-50"
             style={{
               top: 'max(10px, env(safe-area-inset-top, 10px))',
-              right: 'max(54px, calc(env(safe-area-inset-right, 10px) + 46px))',
+              right: 'max(58px, calc(env(safe-area-inset-right, 10px) + 50px))',
             }}
           >
             <button
               type="button"
               onClick={() => setIsServerMenuOpen((prev) => !prev)}
               aria-label="Select Server"
-              className="min-h-[38px] sm:min-h-[42px] px-2.5 sm:px-3.5 rounded-lg bg-black/75 hover:bg-white/20 border border-white/25 text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5 backdrop-blur-md transition cursor-pointer shrink-0 whitespace-nowrap"
+              className="min-h-[40px] sm:min-h-[44px] px-3 sm:px-4 rounded-2xl bg-white/[0.11] hover:bg-white/[0.2] border border-white/20 shadow-[0_8px_24px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.22)] text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5 backdrop-blur-2xl transition cursor-pointer shrink-0 whitespace-nowrap"
             >
               <Server size={14} />
               <span>{activeServerInfo.name}</span>
@@ -387,7 +340,7 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
             </button>
 
             {isServerMenuOpen && (
-              <div className="absolute top-[calc(100%+8px)] right-0 w-60 max-w-[calc(100vw-24px)] rounded-xl bg-black/95 backdrop-blur-xl border border-white/20 p-1.5 shadow-2xl z-50">
+              <div className="absolute top-[calc(100%+8px)] right-0 w-60 max-w-[calc(100vw-24px)] rounded-2xl bg-[#0c0c12]/90 backdrop-blur-3xl border border-white/20 p-1.5 shadow-[0_24px_64px_rgba(0,0,0,0.85),inset_0_1px_1px_rgba(255,255,255,0.16)] z-50">
                 <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-white/60 border-b border-white/10 mb-1">
                   Servers
                 </div>
@@ -399,7 +352,7 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
                       type="button"
                       data-server={srv.id}
                       onClick={() => handleSelectServer(srv.id)}
-                      className={`w-full min-h-[40px] px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left transition cursor-pointer ${
+                      className={`w-full min-h-[40px] px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left transition cursor-pointer ${
                         isSelected ? 'bg-white text-black font-semibold' : 'text-white hover:bg-white/15'
                       }`}
                     >
@@ -470,7 +423,7 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
                 failoverFromServer('1', msg);
               }}
             />
-          ) : !isResolving && embedUrl ? (
+          ) : !serverError && !isResolving && embedUrl ? (
             <iframe
               ref={iframeRef}
               key={`stream-${resolvedTmdbId}-${resolvedImdbId}-${season}-${episode}-${currentServer}-${iframeKey}`}
@@ -494,18 +447,33 @@ export const EmbedPlayerView: React.FC<EmbedPlayerViewProps> = ({ type: propType
               onError={() => {
                 failoverFromServer(
                   currentServer,
-                  `Could not load ${activeServerInfo.name}. Select another server in the top-right.`
+                  `Could not load ${activeServerInfo.name}. Please switch to another server.`
                 );
               }}
             />
           ) : !isResolving ? (
-            <div className="flex flex-col items-center justify-center h-full text-neutral-300 gap-2 p-6 text-center">
-              <p className="text-sm sm:text-base font-bold text-white">
-                {activeServerInfo.name} is unavailable for this title.
-              </p>
-              <p className="text-xs text-neutral-400">
-                Please select another server from the top-right corner.
-              </p>
+            <div className="flex flex-col items-center justify-center h-full text-neutral-300 gap-4 p-6 text-center">
+              <div className="max-w-md space-y-1.5 rounded-3xl bg-white/[0.08] border border-white/20 p-5 sm:p-6 backdrop-blur-2xl shadow-[0_20px_60px_rgba(0,0,0,0.75),inset_0_1px_1px_rgba(255,255,255,0.16)]">
+                <p className="text-base sm:text-lg font-semibold text-white">
+                  {serverError || `${activeServerInfo.name} is unavailable for this title`}
+                </p>
+                <p className="text-xs sm:text-sm text-white/70">
+                  Please switch to Server 1, Server 2, or Server 3 to continue watching.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-3">
+                  {SERVERS.filter((s) => s.id !== currentServer).map((srv) => (
+                    <button
+                      key={srv.id}
+                      type="button"
+                      onClick={() => handleSelectServer(srv.id)}
+                      className="min-h-[42px] px-4 py-2 rounded-2xl bg-white/[0.14] hover:bg-white/[0.24] border border-white/25 text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5 backdrop-blur-2xl transition cursor-pointer active:scale-95"
+                    >
+                      <Server size={14} />
+                      <span>Switch to {srv.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
           ) : null}
         </div>

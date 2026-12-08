@@ -27,7 +27,6 @@ import {
   Crop,
   MoveHorizontal,
   Loader2,
-  FastForward,
 } from 'lucide-react';
 import { Episode } from '../types';
 import { fetchExtendedDetails, fetchEpisodes } from '../services/tmdbService';
@@ -320,8 +319,6 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   });
   const [creditsCountdown, setCreditsCountdown] = useState<number | null>(null);
   const autoSkipCancelledForEpRef = useRef<boolean>(false);
-  const introSkippedForEpRef = useRef<boolean>(false);
-  const revealedSkipSceneRef = useRef<'intro' | 'credits' | null>(null);
 
   // Overlays & popovers
   const [controlsVisible, setControlsVisible] = useState<boolean>(true);
@@ -340,6 +337,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     { index: -1, label: 'Auto', height: 0 },
   ]);
   const [selectedQualityIndex, setSelectedQualityIndex] = useState<number>(-1);
+  const [autoActiveHeight, setAutoActiveHeight] = useState<number | null>(null);
   const [audioTracks, setAudioTracks] = useState<AudioTrackOption[]>([]);
   const [selectedAudioIndex, setSelectedAudioIndex] = useState<number>(0);
   const [subtitleTracks, setSubtitleTracks] = useState<SubtitleTrackOption[]>([]);
@@ -370,6 +368,8 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   const lastProgressReportRef = useRef<{ ts: number; pct: number }>({ ts: 0, pct: -1 });
   const isScrubbingRef = useRef<boolean>(false);
   const userExplicitMuteRef = useRef<boolean>(false);
+  const userManualStreamPickRef = useRef<boolean>(false);
+  const lastSameStreamRefreshRef = useRef<number>(0);
 
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const previewHlsRef = useRef<Hls | null>(null);
@@ -531,6 +531,8 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     quickRefreshCountRef.current = 0;
     hadPlaybackThisSessionRef.current = false;
     lastGoodTimeRef.current = 0;
+    userManualStreamPickRef.current = false;
+    lastSameStreamRefreshRef.current = 0;
   }, [tmdbId, mediaType, season, episode]);
 
   // Resolve stream sources list once per title/episode/retry (with 1 automatic silent retry on transient failure)
@@ -593,7 +595,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
             }, 1200);
             return;
           }
-          const msg = data?.error || 'Stream unavailable on Server 1. Switching to Server 2 or Server 3...';
+          const msg = data?.error || 'Content is unavailable on Server 1 right now. Please switch to Server 2 or Server 3.';
           setStreamStatus('error');
           setErrorMsg(msg);
           setIsBuffering(false);
@@ -614,7 +616,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           }, 1200);
           return;
         }
-        const msg = 'Could not connect to Server 1 stream. Switching to Server 2 or Server 3...';
+        const msg = 'Could not connect to Server 1. Please switch to Server 2 or Server 3.';
         setStreamStatus('error');
         setErrorMsg(msg);
         setIsBuffering(false);
@@ -759,7 +761,53 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       attemptAutoplay();
     };
 
-    const advanceOrFail = (fallbackMsg: string) => {
+    let sameStreamRefreshInFlight = false;
+    const tryRefreshSameStreamUrl = async (): Promise<boolean> => {
+      if (!mounted || sameStreamRefreshInFlight) return false;
+      const now = Date.now();
+      if (now - lastSameStreamRefreshRef.current < 3 * 60 * 1000) return false;
+      sameStreamRefreshInFlight = true;
+      lastSameStreamRefreshRef.current = now;
+      try {
+        const params = new URLSearchParams({
+          type: mediaType,
+          tmdbId: String(tmdbId),
+          r: `token-${now}`,
+        });
+        if (imdbId && /^tt\d+$/i.test(imdbId)) params.set('imdbId', imdbId);
+        if (mediaType === 'tv') {
+          params.set('s', String(season));
+          params.set('e', String(episode));
+        }
+        const res = await fetch(`/api/custom-player/stream?${params.toString()}`);
+        if (!res.ok || !mounted) return false;
+        const data = await res.json().catch(() => ({}));
+        const list: StreamSourceOption[] = Array.isArray(data?.sources) ? data.sources : [];
+        const activeLabelLower = activeSource.label.trim().toLowerCase();
+        const activeIdLower = String(activeSource.id || '').trim().toLowerCase();
+        const matching = list.find(
+          (s) =>
+            (activeIdLower && String(s.id || '').trim().toLowerCase() === activeIdLower) ||
+            (activeLabelLower && s.label.trim().toLowerCase() === activeLabelLower)
+        );
+        if (matching && matching.url && matching.url !== activeSource.url) {
+          if (videoEl.currentTime > 2) {
+            switchResumeTimeRef.current = videoEl.currentTime;
+            lastGoodTimeRef.current = videoEl.currentTime;
+          }
+          setStreamSources((prev) =>
+            prev.map((item, idx) => (idx === activeSourceIndex ? { ...item, url: matching.url } : item))
+          );
+          return true;
+        }
+      } catch {}
+      finally {
+        sameStreamRefreshInFlight = false;
+      }
+      return false;
+    };
+
+    const advanceOrFail = async (fallbackMsg: string, allowTokenRefresh = false) => {
       if (!mounted) return;
       clearWatchdog();
       if (videoEl.currentTime > 2) {
@@ -772,28 +820,23 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       const hadActivePlayback =
         settledReady || hadPlaybackThisSessionRef.current || (switchResumeTimeRef.current ?? 0) > 5;
 
-      // Once playback has started in this session, NEVER tear down or auto-shift away to Server 2.
-      // Recover smoothly in place or switch to the next mirror while keeping playback position.
-      if (hadActivePlayback) {
-        if (activeSourceIndex + 1 < streamSources.length) {
-          const nextSource = streamSources[activeSourceIndex + 1];
-          showToast(`Switching to ${nextSource.label}...`);
-          setActiveSourceIndex((idx) => idx + 1);
+      // Once playback has started OR user explicitly chose a specific stream (e.g. Nitro),
+      // NEVER automatically jump to another stream or server behind the user's back.
+      if (hadActivePlayback || userManualStreamPickRef.current) {
+        if (allowTokenRefresh && (await tryRefreshSameStreamUrl())) {
           return;
         }
-        if (hlsRef.current) {
-          try {
-            hlsRef.current.startLoad(switchResumeTimeRef.current ?? videoEl.currentTime);
-            attemptAutoplay();
-            return;
-          } catch {}
-        }
         setStreamStatus('error');
-        setErrorMsg(fallbackMsg);
+        setErrorMsg(
+          userManualStreamPickRef.current
+            ? `${activeSource.label} is unavailable for this title. Please choose another stream or switch to Server 2 or Server 3.`
+            : fallbackMsg
+        );
         setIsBuffering(false);
         return;
       }
 
+      // Initial startup fallback only before playback has started and before manual selection
       if (activeSourceIndex + 1 < streamSources.length) {
         setActiveSourceIndex((idx) => idx + 1);
         return;
@@ -868,7 +911,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         if (!mounted) return;
         // Detect audio-only / unsupported codec (e.g., HEVC on Chrome) where videoWidth stays 0
         if (videoEl.videoWidth === 0 && videoEl.videoHeight === 0) {
-          advanceOrFail('Video format unsupported on Server 1. Switching to Server 2 or Server 3...');
+          advanceOrFail('This stream format is unsupported on Server 1. Please switch to Server 2 or Server 3.');
           return;
         }
         markReady();
@@ -881,7 +924,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       };
       const onDirectError = () => {
         if (!mounted) return;
-        if (directRetryCount < 2) {
+        if (directRetryCount < 3) {
           directRetryCount += 1;
           if (videoEl.currentTime > 2) {
             switchResumeTimeRef.current = videoEl.currentTime;
@@ -898,7 +941,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           }, 1000);
           return;
         }
-        advanceOrFail('Direct video stream failed on Server 1. Switching to Server 2 or Server 3...');
+        advanceOrFail('Content is unavailable on Server 1 right now. Please switch to Server 2 or Server 3.', true);
       };
 
       videoEl.addEventListener('loadeddata', onDirectLoadedData);
@@ -914,6 +957,12 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       videoEl.src = activeSource.url;
       videoEl.load();
     } else if (Hls.isSupported()) {
+      const navDownlinkMbps = Number((navigator as any)?.connection?.downlink || 0);
+      const estimatedBps =
+        Number.isFinite(navDownlinkMbps) && navDownlinkMbps > 0
+          ? Math.max(350_000, Math.min(6_000_000, Math.round(navDownlinkMbps * 1_000_000 * 0.75)))
+          : 1_500_000;
+
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
@@ -924,17 +973,24 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         maxBufferHole: 0.5,
         highBufferWatchdogPeriod: 2,
         nudgeOffset: 0.2,
-        nudgeMaxRetry: 8,
+        nudgeMaxRetry: 10,
         startLevel: -1,
-        abrEwmaDefaultEstimate: 2500000,
-        manifestLoadingTimeOut: 12000,
-        manifestLoadingMaxRetry: 3,
+        capLevelToPlayerSize: true,
+        abrEwmaDefaultEstimate: estimatedBps,
+        abrEwmaFastLive: 3,
+        abrEwmaSlowLive: 9,
+        abrEwmaFastVoD: 3,
+        abrEwmaSlowVoD: 9,
+        abrBandWidthFactor: 0.85,
+        abrBandWidthUpFactor: 0.7,
+        manifestLoadingTimeOut: 15000,
+        manifestLoadingMaxRetry: 6,
         manifestLoadingRetryDelay: 800,
-        levelLoadingTimeOut: 12000,
-        levelLoadingMaxRetry: 4,
+        levelLoadingTimeOut: 15000,
+        levelLoadingMaxRetry: 8,
         levelLoadingRetryDelay: 800,
-        fragLoadingTimeOut: 16000,
-        fragLoadingMaxRetry: 6,
+        fragLoadingTimeOut: 20000,
+        fragLoadingMaxRetry: 10,
         fragLoadingRetryDelay: 800,
       });
       hlsRef.current = hls;
@@ -989,8 +1045,15 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         });
         parsedLevels.sort((a, b) => b.height - a.height);
         setQualityLevels([{ index: -1, label: 'Auto', height: 0 }, ...parsedLevels]);
+        setAutoActiveHeight(null);
         syncAudioAndSubs();
         markReady();
+      });
+
+      hls.on(Hls.Events.LEVEL_SWITCHED, (_event, levelData) => {
+        if (!mounted) return;
+        const h = Number(hls.levels?.[levelData?.level]?.height || 0);
+        setAutoActiveHeight(h > 0 ? h : null);
       });
 
       hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, syncAudioAndSubs);
@@ -1007,12 +1070,12 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
         if (!errData.fatal) return;
 
-        if (errData.type === Hls.ErrorTypes.NETWORK_ERROR && fatalNetRetriesRef.current < 4 && !isExpiredOrDenied) {
+        if (errData.type === Hls.ErrorTypes.NETWORK_ERROR && fatalNetRetriesRef.current < 8 && !isExpiredOrDenied) {
           fatalNetRetriesRef.current += 1;
           hls.startLoad(videoEl.currentTime > 1 ? videoEl.currentTime : -1);
           return;
         }
-        if (errData.type === Hls.ErrorTypes.MEDIA_ERROR && fatalMediaRecoveriesRef.current < 3) {
+        if (errData.type === Hls.ErrorTypes.MEDIA_ERROR && fatalMediaRecoveriesRef.current < 4) {
           fatalMediaRecoveriesRef.current += 1;
           hls.recoverMediaError();
           return;
@@ -1026,7 +1089,10 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         ) {
           if (!didSwitchOnAuthError) {
             didSwitchOnAuthError = true;
-            advanceOrFail('Playback interrupted on Server 1. Please switch stream or retry.');
+            advanceOrFail(
+              'Playback interrupted on Server 1. Please retry or switch to Server 2 or Server 3.',
+              isExpiredOrDenied
+            );
           }
         }
       });
@@ -1036,7 +1102,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
       const onNativeLoaded = () => markReady();
       const onNativeError = () =>
-        advanceOrFail('Playback failed on Server 1. Switching to Server 2 or Server 3...');
+        advanceOrFail('Content is unavailable on Server 1 right now. Please switch to Server 2 or Server 3.');
       videoEl.addEventListener('loadeddata', onNativeLoaded);
       videoEl.addEventListener('error', onNativeError);
       cleanupMediaListeners.push(() => {
@@ -1047,7 +1113,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       videoEl.load();
     } else {
       clearWatchdog();
-      const msg = 'HLS playback is not supported in this browser. Switching to Server 2 or Server 3...';
+      const msg = 'HLS playback is not supported in this browser. Please switch to Server 2 or Server 3.';
       setStreamStatus('error');
       setErrorMsg(msg);
       setIsBuffering(false);
@@ -1342,9 +1408,14 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     setSelectedQualityIndex(levelIndex);
     if (hlsRef.current) {
       hlsRef.current.currentLevel = levelIndex;
+      hlsRef.current.nextLevel = levelIndex;
+      if (levelIndex === -1) {
+        hlsRef.current.loadLevel = -1;
+        hlsRef.current.autoLevelCapping = -1;
+      }
     }
     setActiveMenu('none');
-    showToast(`Quality: ${label}`);
+    showToast(levelIndex === -1 ? 'Quality: Auto (Adaptive)' : `Quality: ${label}`);
   };
 
   const handleSelectAudio = (trackIndex: number, label: string) => {
@@ -1500,11 +1571,9 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     return null;
   }, [mediaType, onEpisodeSelect, season, episode, seasons, regularSeasons]);
 
-  // Reset per-episode intro/credits skip tracking when episode changes
+  // Reset per-episode countdown state when episode changes
   useEffect(() => {
     autoSkipCancelledForEpRef.current = false;
-    introSkippedForEpRef.current = false;
-    revealedSkipSceneRef.current = null;
     setCreditsCountdown(null);
   }, [tmdbId, season, episode]);
 
@@ -1514,8 +1583,6 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     setHoverSeek(null);
     setCreditsCountdown(null);
     autoSkipCancelledForEpRef.current = false;
-    introSkippedForEpRef.current = false;
-    revealedSkipSceneRef.current = null;
     onEpisodeSelect(prevEpisodeTarget.season, prevEpisodeTarget.episode);
     showToast(`Playing S${prevEpisodeTarget.season} E${prevEpisodeTarget.episode}`);
   }, [prevEpisodeTarget, onEpisodeSelect, showToast]);
@@ -1526,70 +1593,9 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     setHoverSeek(null);
     setCreditsCountdown(null);
     autoSkipCancelledForEpRef.current = false;
-    introSkippedForEpRef.current = false;
-    revealedSkipSceneRef.current = null;
     onEpisodeSelect(nextEpisodeTarget.season, nextEpisodeTarget.episode);
     showToast(`Playing S${nextEpisodeTarget.season} E${nextEpisodeTarget.episode}`);
   }, [nextEpisodeTarget, onEpisodeSelect, showToast]);
-
-  // Intro & Credit scene detection for contextual "Skip" button
-  const introEndSeconds =
-    duration >= 180 ? Math.min(90, duration * 0.25) : 0;
-
-  const activeSkipMode: 'intro' | 'credits' | null = React.useMemo(() => {
-    if (streamStatus !== 'ready' || mediaType !== 'tv' || duration < 180) {
-      return null;
-    }
-    if (
-      !introSkippedForEpRef.current &&
-      currentTime >= 3 &&
-      currentTime < introEndSeconds
-    ) {
-      return 'intro';
-    }
-    const remaining = duration - currentTime;
-    if (nextEpisodeTarget && remaining > 0.5 && remaining <= 45) {
-      return 'credits';
-    }
-    return null;
-  }, [
-    streamStatus,
-    mediaType,
-    duration,
-    currentTime,
-    introEndSeconds,
-    nextEpisodeTarget,
-  ]);
-
-  // Reveal controls briefly when entering an intro or credit scene so the Skip button is noticeable
-  useEffect(() => {
-    if (!activeSkipMode) {
-      revealedSkipSceneRef.current = null;
-      return;
-    }
-    if (revealedSkipSceneRef.current !== activeSkipMode) {
-      revealedSkipSceneRef.current = activeSkipMode;
-      revealControls();
-    }
-  }, [activeSkipMode, revealControls]);
-
-  const handleContextSkip = useCallback(() => {
-    const v = videoRef.current;
-    if (!activeSkipMode || !v) return;
-    if (activeSkipMode === 'intro') {
-      const target = Math.min(Math.max(0, (v.duration || duration) - 5), introEndSeconds);
-      v.currentTime = target;
-      setCurrentTime(target);
-      lastGoodTimeRef.current = target;
-      introSkippedForEpRef.current = true;
-      showToast('Skipped Intro');
-      revealControls();
-      return;
-    }
-    if (activeSkipMode === 'credits') {
-      handleNextEpisode();
-    }
-  }, [activeSkipMode, duration, introEndSeconds, showToast, revealControls, handleNextEpisode]);
 
   // 5-second post-credits next-episode countdown loop
   useEffect(() => {
@@ -1755,13 +1761,17 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
   const playedPercent = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
   const activeQualityLabel =
-    qualityLevels.find((q) => q.index === selectedQualityIndex)?.label || 'Auto';
+    selectedQualityIndex === -1
+      ? autoActiveHeight
+        ? `Auto · ${autoActiveHeight}p`
+        : 'Auto'
+      : qualityLevels.find((q) => q.index === selectedQualityIndex)?.label || 'Auto';
   const currentActiveSource = streamSources[activeSourceIndex];
   const isDirectExternalMp4 =
     Boolean(currentActiveSource) &&
     inferStreamType(currentActiveSource) === 'mp4' &&
     /^https?:\/\//i.test(currentActiveSource.url);
-  const isPlayLoading = streamStatus === 'loading' || (isBuffering && isPlaying);
+  const isPlayLoading = streamStatus === 'loading' || isBuffering;
 
   return (
     <div
@@ -1863,6 +1873,12 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           }
         }}
         onWaiting={() => setIsBuffering(true)}
+        onSeeking={(e) => {
+          if (e.currentTarget.readyState < 3) {
+            setIsBuffering(true);
+          }
+        }}
+        onSeeked={() => setIsBuffering(false)}
         onLoadedData={() => setIsBuffering(false)}
         onPlaying={() => {
           setIsPlaying(true);
@@ -1872,6 +1888,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         onCanPlayThrough={() => setIsBuffering(false)}
         onEnded={(e) => {
           setIsPlaying(false);
+          setIsBuffering(false);
           const v = e.currentTarget;
           saveResumeTime(mediaType, tmdbId, season, episode, v.duration || v.currentTime, v.duration);
           onProgressUpdate?.(season, episode, 100);
@@ -1895,60 +1912,100 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         ))}
       </video>
 
-      {/* Error Recovery State */}
+      {/* Clear iOS 27 Liquid Glass Loading Animation whenever stream loads or buffers — prevents frozen-frame appearance */}
+      {streamStatus !== 'error' && isPlayLoading && !isEpisodeDrawerOpen && (
+        <div className="absolute inset-0 z-25 flex flex-col items-center justify-center gap-3 pointer-events-none bg-black/25 transition-opacity duration-200">
+          <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-white/[0.12] backdrop-blur-2xl border border-white/25 shadow-[0_14px_40px_rgba(0,0,0,0.65),inset_0_1px_1px_rgba(255,255,255,0.28)] flex items-center justify-center">
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border-[2.5px] border-white/25 border-t-white animate-spin" />
+          </div>
+          <span className="text-[11px] sm:text-xs font-medium text-white/85 tracking-wide drop-shadow">
+            {streamStatus === 'loading' ? 'Loading stream...' : 'Buffering...'}
+          </span>
+        </div>
+      )}
+
+      {/* Error Recovery State (English prompt with explicit Server 2 / Server 3 switch buttons — never auto-switches) */}
       {streamStatus === 'error' && (
         <div
           data-player-ui="true"
-          className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/92 px-6 text-center gap-4"
+          className="absolute inset-0 z-[35] flex flex-col items-center justify-center bg-black/85 backdrop-blur-2xl px-6 text-center gap-5"
         >
-          <div className="max-w-md space-y-2">
-            <h3 className="text-base sm:text-lg font-semibold text-white">
-              Unable to load Server 1 stream
-            </h3>
-            <p className="text-xs sm:text-sm text-white/70">
-              {errorMsg || 'This title could not be streamed on Server 1. You can retry or switch to Server 2 / Server 3.'}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center justify-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => setRetryCount((c) => c + 1)}
-              className="min-h-[42px] px-4 py-2 rounded-lg bg-white text-black hover:bg-white/90 active:scale-95 text-xs sm:text-sm font-semibold flex items-center gap-2 transition cursor-pointer whitespace-nowrap"
-            >
-              <RefreshCw size={15} />
-              <span>Retry Server 1</span>
-            </button>
-            {serverOptions
-              ?.filter((srv) => srv.id !== activeServerId)
-              .map((srv) => (
-                <button
-                  key={srv.id}
-                  type="button"
-                  onClick={() => onServerSelect?.(srv.id)}
-                  className="min-h-[42px] px-4 py-2 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white active:scale-95 text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-                >
-                  <Server size={14} />
-                  <span>{srv.name}</span>
-                </button>
-              ))}
+          <div className="max-w-md rounded-3xl bg-[#0e0e16]/85 backdrop-blur-3xl border border-white/20 shadow-[0_24px_64px_rgba(0,0,0,0.85),inset_0_1px_1px_rgba(255,255,255,0.16)] p-6 space-y-4">
+            <div className="space-y-2">
+              <h3 className="text-base sm:text-lg font-semibold text-white">
+                Content unavailable on Server 1
+              </h3>
+              <p className="text-xs sm:text-sm text-white/75 leading-relaxed">
+                {errorMsg || 'This title is not available on Server 1 right now. Please switch to Server 2 or Server 3 to watch.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  userManualStreamPickRef.current = false;
+                  setRetryCount((c) => c + 1);
+                }}
+                className="min-h-[42px] px-4 py-2 rounded-2xl bg-white text-black hover:bg-white/90 active:scale-95 text-xs sm:text-sm font-semibold flex items-center gap-2 transition cursor-pointer whitespace-nowrap shadow-lg"
+              >
+                <RefreshCw size={15} />
+                <span>Retry Server 1</span>
+              </button>
+              {serverOptions
+                ?.filter((srv) => srv.id !== activeServerId)
+                .map((srv) => (
+                  <button
+                    key={srv.id}
+                    type="button"
+                    onClick={() => onServerSelect?.(srv.id)}
+                    className="min-h-[42px] px-4 py-2 rounded-2xl bg-white/[0.12] hover:bg-white/[0.22] border border-white/25 text-white active:scale-95 text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap backdrop-blur-xl"
+                  >
+                    <Server size={14} />
+                    <span>Switch to {srv.name}</span>
+                  </button>
+                ))}
+            </div>
+            {streamSources.length > 1 && (
+              <div className="pt-2 border-t border-white/10">
+                <p className="text-[11px] text-white/55 mb-2">Or choose another Server 1 stream:</p>
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                  {streamSources.map((src, idx) => (
+                    <button
+                      key={src.id || `${src.label}-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        userManualStreamPickRef.current = true;
+                        savePreferredStreamProvider(src.id, src.label);
+                        setStreamStatus('loading');
+                        setErrorMsg('');
+                        setActiveSourceIndex(idx);
+                      }}
+                      className="min-h-[34px] px-3 py-1 rounded-xl bg-white/[0.08] hover:bg-white/[0.18] border border-white/15 text-white/90 text-xs font-medium transition cursor-pointer whitespace-nowrap"
+                    >
+                      {src.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* Subtle White Toast (positioned below header so it never overlaps top buttons or open menus) */}
+      {/* Subtle iOS 27 Glass Toast */}
       {toastMsg && activeMenu === 'none' && (
         <div
-          className="absolute left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-lg bg-black/85 border border-white/20 text-white text-xs font-medium pointer-events-none shadow-lg whitespace-nowrap max-w-[calc(100vw-32px)] truncate"
-          style={{ top: 'max(62px, calc(env(safe-area-inset-top, 10px) + 52px))' }}
+          className="absolute left-1/2 -translate-x-1/2 z-40 px-4 py-1.5 rounded-2xl bg-[#0e0e16]/85 backdrop-blur-2xl border border-white/20 text-white text-xs font-medium pointer-events-none shadow-[0_10px_30px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.2)] whitespace-nowrap max-w-[calc(100vw-32px)] truncate"
+          style={{ top: 'max(64px, calc(env(safe-area-inset-top, 10px) + 54px))' }}
         >
           {toastMsg}
         </div>
       )}
 
-      {/* Double-Tap Skip Feedback */}
+      {/* Double-Tap Seek Feedback */}
       {skipFeedback && (
         <div
-          className={`absolute top-1/2 -translate-y-1/2 z-30 pointer-events-none flex flex-col items-center gap-1 px-4 py-3 rounded-2xl bg-black/65 border border-white/20 text-white ${
+          className={`absolute top-1/2 -translate-y-1/2 z-30 pointer-events-none flex flex-col items-center gap-1 px-4 py-3 rounded-2xl bg-white/[0.12] backdrop-blur-2xl border border-white/25 shadow-[0_12px_32px_rgba(0,0,0,0.6),inset_0_1px_1px_rgba(255,255,255,0.25)] text-white ${
             skipFeedback === 'back' ? 'left-[14%]' : 'right-[14%]'
           }`}
         >
@@ -1959,7 +2016,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         </div>
       )}
 
-      {/* Post-Credits 5-Second Next Episode Countdown Card */}
+      {/* Post-Credits 5-Second Next Episode Countdown Card (iOS 27 Liquid Glass) */}
       {streamStatus === 'ready' &&
         mediaType === 'tv' &&
         creditsCountdown !== null &&
@@ -1969,7 +2026,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           <div
             data-player-ui="true"
             onClick={(e) => e.stopPropagation()}
-            className="absolute right-3 sm:right-5 bottom-[124px] sm:bottom-[142px] z-40 rounded-xl bg-black/90 backdrop-blur-xl border border-white/25 px-3.5 py-2.5 shadow-2xl flex items-center gap-3 text-white max-w-[calc(100vw-24px)]"
+            className="absolute right-3 sm:right-5 bottom-[132px] sm:bottom-[154px] z-40 rounded-2xl bg-[#0d0d16]/85 backdrop-blur-3xl border border-white/25 px-4 py-3 shadow-[0_20px_50px_rgba(0,0,0,0.85),inset_0_1px_1px_rgba(255,255,255,0.18)] flex items-center gap-3 text-white max-w-[calc(100vw-24px)]"
           >
             <div className="min-w-0">
               <div className="text-[11px] text-white/65 font-medium">
@@ -1982,7 +2039,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
             <button
               type="button"
               onClick={handleNextEpisode}
-              className="min-h-[34px] px-2.5 rounded-lg bg-white text-black hover:bg-white/90 text-xs font-semibold transition cursor-pointer shrink-0 whitespace-nowrap active:scale-95"
+              className="min-h-[36px] px-3 rounded-xl bg-white text-black hover:bg-white/90 text-xs font-semibold transition cursor-pointer shrink-0 whitespace-nowrap active:scale-95"
             >
               Play Now
             </button>
@@ -1993,29 +2050,31 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                 setCreditsCountdown(null);
               }}
               aria-label="Cancel next episode autoplay"
-              className="min-w-[32px] min-h-[32px] rounded-lg bg-white/10 hover:bg-white/20 text-white/80 flex items-center justify-center transition cursor-pointer shrink-0"
+              className="min-w-[34px] min-h-[34px] rounded-xl bg-white/10 hover:bg-white/20 text-white/80 flex items-center justify-center transition cursor-pointer shrink-0"
             >
               <X size={14} />
             </button>
           </div>
         )}
 
-      {/* WHITE CONTROLS OVERLAY */}
+      {/* iOS 27 LIQUID GLASS CONTROLS OVERLAY */}
       <div
-        className={`absolute inset-0 z-30 flex flex-col justify-between transition-opacity duration-200 ${
-          controlsVisible || streamStatus === 'error' ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        className={`absolute inset-0 z-30 flex flex-col justify-between transition-opacity duration-200 pointer-events-none ${
+          controlsVisible || streamStatus === 'error' ? 'opacity-100' : 'opacity-0'
         }`}
       >
-        {/* Top Gradient Scrim + Title + Episodes + Separate Stream & Server Buttons */}
+        {/* Top Gradient Scrim + Title + Liquid Glass Action Chips */}
         <div
           data-player-ui="true"
-          className={`relative z-40 w-full pt-2.5 pb-4 sm:pb-6 bg-gradient-to-b from-black/85 via-black/40 to-transparent flex items-center justify-between gap-1.5 sm:gap-3 ${leftClearanceClass} ${rightClearanceClass}`}
+          className={`relative z-40 w-full pt-2.5 pb-5 sm:pb-7 bg-gradient-to-b from-black/80 via-black/35 to-transparent flex items-center justify-between gap-1.5 sm:gap-3 ${leftClearanceClass} ${rightClearanceClass} ${
+            controlsVisible || streamStatus === 'error' ? 'pointer-events-auto' : 'pointer-events-none'
+          }`}
           style={{
             paddingTop: 'max(10px, env(safe-area-inset-top, 10px))',
           }}
         >
-          <div className="min-w-0 flex-1 flex items-center gap-1 sm:gap-2 text-white">
-            <h2 className="text-xs sm:text-base font-semibold truncate text-white">
+          <div className="min-w-0 flex-1 flex items-center gap-1.5 sm:gap-2 text-white">
+            <h2 className="text-xs sm:text-base font-semibold truncate text-white drop-shadow">
               {title}
             </h2>
             {mediaType === 'tv' && (
@@ -2026,7 +2085,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
             )}
           </div>
 
-          <div className="relative flex items-center gap-1 sm:gap-2 shrink-0">
+          <div className="relative flex items-center gap-1.5 sm:gap-2 shrink-0">
             {mediaType === 'tv' && (
               <button
                 type="button"
@@ -2036,7 +2095,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                   setIsEpisodeDrawerOpen(true);
                 }}
                 aria-label="Episodes"
-                className="min-h-[36px] sm:min-h-[42px] px-2 sm:px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[11px] sm:text-sm font-medium flex items-center gap-1 sm:gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
+                className="min-h-[38px] sm:min-h-[42px] px-2.5 sm:px-3.5 rounded-2xl bg-white/[0.11] hover:bg-white/[0.2] border border-white/20 shadow-[0_8px_24px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-2xl text-white text-[11px] sm:text-sm font-semibold flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap active:scale-95"
               >
                 <ListVideo size={14} />
                 <span className="sm:hidden">Eps</span>
@@ -2055,7 +2114,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                     setActiveMenu((m) => (m === 'streams' ? 'none' : 'streams'));
                   }}
                   aria-label="Select Stream Source"
-                  className="min-h-[36px] sm:min-h-[42px] px-2 sm:px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[11px] sm:text-sm font-semibold flex items-center gap-1 sm:gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
+                  className="min-h-[38px] sm:min-h-[42px] px-2.5 sm:px-3.5 rounded-2xl bg-white/[0.11] hover:bg-white/[0.2] border border-white/20 shadow-[0_8px_24px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-2xl text-white text-[11px] sm:text-sm font-semibold flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap active:scale-95"
                 >
                   <Layers size={13} />
                   <span className="sm:hidden">Stream</span>
@@ -2066,7 +2125,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                 </button>
 
                 {activeMenu === 'streams' && (
-                  <div className="absolute top-[calc(100%+8px)] right-0 w-56 sm:w-64 max-w-[calc(100vw_-_24px)] max-h-[min(48vh,calc(100vh_-_185px))] overflow-y-auto rounded-xl bg-black/95 backdrop-blur-xl border border-white/20 p-1.5 shadow-2xl z-50">
+                  <div className="absolute top-[calc(100%+8px)] right-0 w-56 sm:w-64 max-w-[calc(100vw_-_24px)] max-h-[min(48vh,calc(100vh_-_185px))] overflow-y-auto rounded-2xl bg-[#0c0c14]/90 backdrop-blur-3xl border border-white/20 p-1.5 shadow-[0_24px_64px_rgba(0,0,0,0.85),inset_0_1px_1px_rgba(255,255,255,0.16)] z-50">
                     <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-white/60 border-b border-white/10 mb-1">
                       Server 1 Streams ({streamSources.length})
                     </div>
@@ -2078,6 +2137,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
+                            userManualStreamPickRef.current = true;
                             savePreferredStreamProvider(src.id, src.label);
                             setActiveMenu('none');
                             if (idx === activeSourceIndex) return;
@@ -2085,7 +2145,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                             setActiveSourceIndex(idx);
                             showToast(`Switched to ${src.label}`);
                           }}
-                          className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left text-xs sm:text-sm font-medium transition cursor-pointer ${
+                          className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left text-xs sm:text-sm font-medium transition cursor-pointer ${
                             active ? 'bg-white text-black font-semibold' : 'text-white/90 hover:bg-white/15'
                           }`}
                         >
@@ -2109,7 +2169,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                   setActiveMenu((m) => (m === 'server' ? 'none' : 'server'));
                 }}
                 aria-label="Select Server"
-                className="min-h-[36px] sm:min-h-[42px] px-2 sm:px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[11px] sm:text-sm font-semibold flex items-center gap-1 sm:gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
+                className="min-h-[38px] sm:min-h-[42px] px-2.5 sm:px-3.5 rounded-2xl bg-white/[0.11] hover:bg-white/[0.2] border border-white/20 shadow-[0_8px_24px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-2xl text-white text-[11px] sm:text-sm font-semibold flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap active:scale-95"
               >
                 <Server size={13} />
                 <span>
@@ -2119,7 +2179,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
               </button>
 
               {activeMenu === 'server' && (
-                <div className="absolute top-[calc(100%+8px)] right-0 w-56 sm:w-64 max-w-[calc(100vw_-_24px)] max-h-[min(48vh,calc(100vh_-_185px))] overflow-y-auto rounded-xl bg-black/95 backdrop-blur-xl border border-white/20 p-1.5 shadow-2xl z-50">
+                <div className="absolute top-[calc(100%+8px)] right-0 w-56 sm:w-64 max-w-[calc(100vw_-_24px)] max-h-[min(48vh,calc(100vh_-_185px))] overflow-y-auto rounded-2xl bg-[#0c0c14]/90 backdrop-blur-3xl border border-white/20 p-1.5 shadow-[0_24px_64px_rgba(0,0,0,0.85),inset_0_1px_1px_rgba(255,255,255,0.16)] z-50">
                   <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-white/60 border-b border-white/10 mb-1">
                     Servers
                   </div>
@@ -2140,7 +2200,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                             onServerSelect(srv.id);
                           }
                         }}
-                        className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left transition cursor-pointer ${
+                        className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left transition cursor-pointer ${
                           isSrvActive ? 'bg-white text-black font-semibold' : 'text-white hover:bg-white/15'
                         }`}
                       >
@@ -2162,11 +2222,13 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           </div>
         </div>
 
-        {/* Center Transport Row (-10s, Play/Pause, +10s) - hidden while any popover or drawer is open to prevent overlapping */}
+        {/* Center Transport Row (-10s, Play/Pause, +10s) in iOS 27 Liquid Glass */}
         {streamStatus !== 'error' && activeMenu === 'none' && !isEpisodeDrawerOpen ? (
           <div
             data-player-ui="true"
-            className="flex items-center justify-center gap-6 sm:gap-10 pointer-events-auto"
+            className={`flex items-center justify-center gap-7 sm:gap-12 ${
+              controlsVisible ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
           >
             <button
               type="button"
@@ -2175,28 +2237,26 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                 seekBy(-10);
               }}
               aria-label="Rewind 10 seconds"
-              className="min-w-[44px] min-h-[44px] sm:min-w-[50px] sm:min-h-[50px] p-2.5 rounded-full bg-black/45 hover:bg-white/20 border border-white/20 text-white flex flex-col items-center justify-center transition active:scale-95 cursor-pointer"
+              className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-white/[0.12] hover:bg-white/[0.22] border border-white/25 backdrop-blur-2xl shadow-[0_10px_30px_rgba(0,0,0,0.5),inset_0_1px_1px_rgba(255,255,255,0.28)] text-white flex items-center justify-center transition active:scale-95 cursor-pointer"
             >
               <RotateCcw size={20} />
             </button>
 
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                togglePlayPause();
-              }}
-              aria-label={isPlayLoading ? 'Loading stream' : isPlaying ? 'Pause' : 'Play'}
-              className="w-12 h-12 sm:w-16 sm:h-16 rounded-full bg-white text-black hover:bg-white/90 flex items-center justify-center shadow-2xl transition active:scale-95 cursor-pointer"
-            >
-              {isPlayLoading ? (
-                <Loader2 size={24} className="animate-spin" />
-              ) : isPlaying ? (
-                <Pause size={22} fill="currentColor" />
-              ) : (
-                <Play size={22} fill="currentColor" className="ml-0.5" />
-              )}
-            </button>
+            {isPlayLoading ? (
+              <div className="w-16 h-16 sm:w-20 sm:h-20 pointer-events-none" aria-hidden="true" />
+            ) : (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  togglePlayPause();
+                }}
+                aria-label={isPlaying ? 'Pause' : 'Play'}
+                className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-white/95 text-black hover:bg-white flex items-center justify-center shadow-[0_12px_40px_rgba(255,255,255,0.28),0_8px_24px_rgba(0,0,0,0.6),inset_0_2px_3px_rgba(255,255,255,0.9)] transition active:scale-95 cursor-pointer"
+              >
+                {isPlaying ? <Pause size={24} fill="currentColor" /> : <Play size={24} fill="currentColor" className="ml-0.5" />}
+              </button>
+            )}
 
             <button
               type="button"
@@ -2205,7 +2265,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                 seekBy(10);
               }}
               aria-label="Forward 10 seconds"
-              className="min-w-[44px] min-h-[44px] sm:min-w-[50px] sm:min-h-[50px] p-2.5 rounded-full bg-black/45 hover:bg-white/20 border border-white/20 text-white flex flex-col items-center justify-center transition active:scale-95 cursor-pointer"
+              className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-white/[0.12] hover:bg-white/[0.22] border border-white/25 backdrop-blur-2xl shadow-[0_10px_30px_rgba(0,0,0,0.5),inset_0_1px_1px_rgba(255,255,255,0.28)] text-white flex items-center justify-center transition active:scale-95 cursor-pointer"
             >
               <RotateCw size={20} />
             </button>
@@ -2214,448 +2274,443 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           <div />
         )}
 
-        {/* Bottom Scrim: Mobile Time Row + Scrubber + White Controls Bar */}
+        {/* Bottom Scrim + Series Prev/Next Row + Floating iOS 27 Liquid Glass Dock */}
         {streamStatus !== 'error' ? (
           <div
             data-player-ui="true"
-            className="relative w-full pt-6 sm:pt-10 pb-2 sm:pb-3 px-2.5 sm:px-5 bg-gradient-to-t from-black/92 via-black/55 to-transparent flex flex-col gap-1 sm:gap-2"
+            className={`relative w-full pt-4 sm:pt-6 pb-2.5 sm:pb-4 px-2.5 sm:px-5 bg-gradient-to-t from-black/85 via-black/45 to-transparent flex flex-col gap-1.5 sm:gap-2 ${
+              controlsVisible ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
             style={{
-              paddingBottom: 'max(8px, env(safe-area-inset-bottom, 8px))',
+              paddingBottom: 'max(10px, env(safe-area-inset-bottom, 10px))',
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Mobile-only clean timecode row above scrubber so controls never crowd or overlap */}
-            <div className="flex sm:hidden items-center justify-between px-1 text-[11px] font-medium text-white/90 tabular-nums whitespace-nowrap">
-              <div>
-                <span>{formatClock(currentTime)}</span>
-                <span className="text-white/55 mx-1">/</span>
-                <span className="text-white/75">{formatClock(duration)}</span>
-              </div>
-              {streamSources[activeSourceIndex]?.label && (
-                <span className="text-[10px] text-white/60 truncate max-w-[150px]">
-                  {streamSources[activeSourceIndex].label}
-                </span>
-              )}
-            </div>
-
-            {/* Series Controls Above Timeline: Prev (Left), Contextual Skip + Next (Right) */}
+            {/* Series Prev / Next Episode Row Above Dock (no Skip button) */}
             {mediaType === 'tv' && (
-              <div className="flex items-center justify-between gap-2 px-0.5 mb-0.5">
+              <div className="flex items-center justify-between gap-2 px-0.5">
                 <button
                   type="button"
                   onClick={handlePrevEpisode}
                   disabled={!prevEpisodeTarget}
                   aria-label="Previous episode"
-                  className={`min-h-[34px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-lg border text-xs sm:text-sm font-semibold flex items-center gap-1 transition whitespace-nowrap shrink-0 ${
+                  className={`min-h-[36px] sm:min-h-[40px] px-3 sm:px-3.5 rounded-2xl border backdrop-blur-2xl text-xs sm:text-sm font-semibold flex items-center gap-1 transition whitespace-nowrap shrink-0 ${
                     prevEpisodeTarget
-                      ? 'bg-white/15 hover:bg-white/25 border-white/25 text-white cursor-pointer active:scale-95'
-                      : 'bg-white/5 border-white/10 text-white/35 cursor-not-allowed'
+                      ? 'bg-white/[0.12] hover:bg-white/[0.22] border-white/20 shadow-[0_8px_24px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.22)] text-white cursor-pointer active:scale-95'
+                      : 'bg-white/[0.04] border-white/10 text-white/35 cursor-not-allowed'
                   }`}
                 >
                   <ChevronLeft size={15} />
                   <span>Prev</span>
                 </button>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {activeSkipMode && (
-                    <button
-                      type="button"
-                      onClick={handleContextSkip}
-                      aria-label={activeSkipMode === 'intro' ? 'Skip intro' : 'Skip credits'}
-                      className="min-h-[34px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-lg border border-white bg-white text-black hover:bg-white/90 text-xs sm:text-sm font-semibold flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0 active:scale-95 shadow-lg"
-                    >
-                      <FastForward size={14} />
-                      <span>Skip</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={handleNextEpisode}
-                    disabled={!nextEpisodeTarget}
-                    aria-label="Next episode"
-                    className={`min-h-[34px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-lg border text-xs sm:text-sm font-semibold flex items-center gap-1 transition whitespace-nowrap shrink-0 ${
-                      nextEpisodeTarget
-                        ? 'bg-white/15 hover:bg-white/25 border-white/25 text-white cursor-pointer active:scale-95'
-                        : 'bg-white/5 border-white/10 text-white/35 cursor-not-allowed'
-                    }`}
-                  >
-                    <span>Next</span>
-                    <ChevronRight size={15} />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={handleNextEpisode}
+                  disabled={!nextEpisodeTarget}
+                  aria-label="Next episode"
+                  className={`min-h-[36px] sm:min-h-[40px] px-3 sm:px-3.5 rounded-2xl border backdrop-blur-2xl text-xs sm:text-sm font-semibold flex items-center gap-1 transition whitespace-nowrap shrink-0 ${
+                    nextEpisodeTarget
+                      ? 'bg-white/[0.12] hover:bg-white/[0.22] border-white/20 shadow-[0_8px_24px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.22)] text-white cursor-pointer active:scale-95'
+                      : 'bg-white/[0.04] border-white/10 text-white/35 cursor-not-allowed'
+                  }`}
+                >
+                  <span>Next</span>
+                  <ChevronRight size={15} />
+                </button>
               </div>
             )}
 
-            {/* Interactive White Scrubber Bar with Visual Frame Preview */}
-            <div
-              ref={progressBarRef}
-              onPointerDown={handleBarPointerDown}
-              onPointerMove={handleBarPointerMove}
-              onPointerUp={handleBarPointerUp}
-              onPointerLeave={() => setHoverSeek(null)}
-              className="group relative w-full h-6 flex items-center cursor-pointer touch-none"
-            >
-              {hoverSeek && activeMenu === 'none' && (() => {
-                const matchedCue = thumbnailCues.find(
-                  (c) => hoverSeek.time >= c.start && hoverSeek.time <= c.end
-                );
-                return (
-                  <div
-                    className="absolute bottom-[calc(100%+10px)] -translate-x-1/2 w-[152px] sm:w-[164px] rounded-xl overflow-hidden bg-black/95 border border-white/25 shadow-2xl pointer-events-none z-40"
-                    style={{ left: `clamp(82px, ${hoverSeek.leftPct}%, calc(100% - 82px))` }}
-                  >
-                    <div className="relative w-full h-[86px] sm:h-[92px] bg-neutral-900 overflow-hidden flex items-center justify-center">
-                      {matchedCue ? (
-                        matchedCue.w && matchedCue.h ? (
-                          <div
-                            className="relative overflow-hidden"
-                            style={{
-                              width: `${matchedCue.w}px`,
-                              height: `${matchedCue.h}px`,
-                              transform: `scale(${164 / matchedCue.w}, ${92 / matchedCue.h})`,
-                              transformOrigin: 'top left',
-                            }}
-                          >
+            {/* Floating iOS 27 Liquid Glass Dock */}
+            <div className="rounded-2xl sm:rounded-3xl bg-[#0b0b12]/72 backdrop-blur-2xl border border-white/[0.18] shadow-[0_16px_48px_rgba(0,0,0,0.75),inset_0_1px_1px_rgba(255,255,255,0.2)] px-2.5 sm:px-4 pt-2 pb-1.5 sm:py-2.5 flex flex-col gap-1 sm:gap-1.5">
+              {/* Mobile-only clean timecode row */}
+              <div className="flex sm:hidden items-center justify-between px-1 text-[11px] font-medium text-white/90 tabular-nums whitespace-nowrap">
+                <div>
+                  <span>{formatClock(currentTime)}</span>
+                  <span className="text-white/55 mx-1">/</span>
+                  <span className="text-white/75">{formatClock(duration)}</span>
+                </div>
+                {streamSources[activeSourceIndex]?.label && (
+                  <span className="text-[10px] text-white/60 truncate max-w-[150px]">
+                    {streamSources[activeSourceIndex].label}
+                  </span>
+                )}
+              </div>
+
+              {/* Interactive Liquid Glass Scrubber Bar with Visual Frame Preview */}
+              <div
+                ref={progressBarRef}
+                onPointerDown={handleBarPointerDown}
+                onPointerMove={handleBarPointerMove}
+                onPointerUp={handleBarPointerUp}
+                onPointerLeave={() => setHoverSeek(null)}
+                className="group relative w-full h-5 sm:h-6 flex items-center cursor-pointer touch-none"
+              >
+                {hoverSeek && activeMenu === 'none' && (() => {
+                  const matchedCue = thumbnailCues.find(
+                    (c) => hoverSeek.time >= c.start && hoverSeek.time <= c.end
+                  );
+                  return (
+                    <div
+                      className="absolute bottom-[calc(100%+12px)] -translate-x-1/2 w-[152px] sm:w-[164px] rounded-2xl overflow-hidden bg-[#0c0c14]/92 backdrop-blur-2xl border border-white/25 shadow-[0_16px_40px_rgba(0,0,0,0.85)] pointer-events-none z-40"
+                      style={{ left: `clamp(82px, ${hoverSeek.leftPct}%, calc(100% - 82px))` }}
+                    >
+                      <div className="relative w-full h-[86px] sm:h-[92px] bg-neutral-900 overflow-hidden flex items-center justify-center">
+                        {matchedCue ? (
+                          matchedCue.w && matchedCue.h ? (
+                            <div
+                              className="relative overflow-hidden"
+                              style={{
+                                width: `${matchedCue.w}px`,
+                                height: `${matchedCue.h}px`,
+                                transform: `scale(${164 / matchedCue.w}, ${92 / matchedCue.h})`,
+                                transformOrigin: 'top left',
+                              }}
+                            >
+                              <img
+                                src={matchedCue.url}
+                                alt="Preview frame"
+                                referrerPolicy="no-referrer"
+                                style={{
+                                  maxWidth: 'none',
+                                  width: 'auto',
+                                  height: 'auto',
+                                  transform: `translate(-${matchedCue.x || 0}px, -${matchedCue.y || 0}px)`,
+                                }}
+                              />
+                            </div>
+                          ) : (
                             <img
                               src={matchedCue.url}
                               alt="Preview frame"
                               referrerPolicy="no-referrer"
-                              style={{
-                                maxWidth: 'none',
-                                width: 'auto',
-                                height: 'auto',
-                                transform: `translate(-${matchedCue.x || 0}px, -${matchedCue.y || 0}px)`,
-                              }}
+                              className="w-full h-full object-cover"
                             />
-                          </div>
-                        ) : (
+                          )
+                        ) : previewThumbUrl ? (
                           <img
-                            src={matchedCue.url}
+                            src={previewThumbUrl}
                             alt="Preview frame"
-                            referrerPolicy="no-referrer"
                             className="w-full h-full object-cover"
                           />
-                        )
-                      ) : previewThumbUrl ? (
-                        <img
-                          src={previewThumbUrl}
-                          alt="Preview frame"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <div className="w-full h-full bg-gradient-to-br from-neutral-800 via-neutral-900 to-black flex items-center justify-center">
-                          <Play size={18} className="text-white/40" />
-                        </div>
-                      )}
+                        ) : (
+                          <div className="w-full h-full bg-gradient-to-br from-neutral-800 via-neutral-900 to-black flex items-center justify-center">
+                            <Play size={18} className="text-white/40" />
+                          </div>
+                        )}
+                      </div>
+                      <div className="py-1 text-center text-[11px] font-semibold text-white tabular-nums bg-black/75 border-t border-white/10">
+                        {formatClock(hoverSeek.time)}
+                      </div>
                     </div>
-                    <div className="py-1 text-center text-[11px] font-semibold text-white tabular-nums bg-black/95 border-t border-white/10">
-                      {formatClock(hoverSeek.time)}
-                    </div>
-                  </div>
-                );
-              })()}
-              <div className="relative w-full h-1.5 group-hover:h-2 transition-all rounded-full bg-white/25 overflow-hidden">
-                <div
-                  className="absolute inset-y-0 left-0 bg-white/40 rounded-full"
-                  style={{ width: `${bufferedPercent}%` }}
-                />
-                <div
-                  className="absolute inset-y-0 left-0 bg-white rounded-full"
-                  style={{ width: `${playedPercent}%` }}
-                />
-              </div>
-              <div
-                className="absolute w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full bg-white shadow-md -translate-x-1/2 pointer-events-none transition-transform group-hover:scale-110"
-                style={{ left: `${playedPercent}%` }}
-              />
-            </div>
-
-            {/* Control Buttons Row */}
-            <div className="flex items-center justify-between gap-1 sm:gap-2">
-              {/* Left Cluster: Play, Volume (+ desktop slider), Tabular Timecode */}
-              <div className="flex items-center gap-0.5 sm:gap-1.5 min-w-0">
-                <button
-                  type="button"
-                  onClick={togglePlayPause}
-                  aria-label={isPlayLoading ? 'Loading stream' : isPlaying ? 'Pause' : 'Play'}
-                  className="min-w-[34px] min-h-[36px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-lg text-white hover:bg-white/15 transition cursor-pointer shrink-0"
-                >
-                  {isPlayLoading ? (
-                    <Loader2 size={18} className="animate-spin" />
-                  ) : isPlaying ? (
-                    <Pause size={18} fill="currentColor" />
-                  ) : (
-                    <Play size={18} fill="currentColor" />
-                  )}
-                </button>
-
-                {/* Volume Control */}
-                <div className="flex items-center gap-1 group/vol shrink-0">
-                  <button
-                    type="button"
-                    onClick={handleToggleMute}
-                    aria-label={isMuted ? 'Unmute' : 'Mute'}
-                    className="min-w-[34px] min-h-[36px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-lg text-white hover:bg-white/15 transition cursor-pointer"
-                  >
-                    {isMuted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
-                  </button>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    value={isMuted ? 0 : volume}
-                    onChange={(e) => handleVolumeChange(Number(e.target.value))}
-                    aria-label="Volume"
-                    className="hidden lg:block w-20 accent-white cursor-pointer h-1.5"
+                  );
+                })()}
+                <div className="relative w-full h-1.5 group-hover:h-2 transition-all rounded-full bg-white/20 overflow-hidden">
+                  <div
+                    className="absolute inset-y-0 left-0 bg-white/35 rounded-full"
+                    style={{ width: `${bufferedPercent}%` }}
+                  />
+                  <div
+                    className="absolute inset-y-0 left-0 bg-white rounded-full shadow-[0_0_10px_rgba(255,255,255,0.6)]"
+                    style={{ width: `${playedPercent}%` }}
                   />
                 </div>
-
-                {/* Desktop & Tablet Tabular Timecode */}
-                <div className="hidden sm:flex items-center text-xs sm:text-sm font-medium text-white tabular-nums whitespace-nowrap pl-1">
-                  <span>{formatClock(currentTime)}</span>
-                  <span className="text-white/60 mx-1">/</span>
-                  <span className="text-white/75">{formatClock(duration)}</span>
-                </div>
+                <div
+                  className="absolute w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full bg-white shadow-[0_0_12px_rgba(255,255,255,0.75)] -translate-x-1/2 pointer-events-none transition-transform group-hover:scale-110"
+                  style={{ left: `${playedPercent}%` }}
+                />
               </div>
 
-              {/* Right Cluster: Separate Audio, CC, Speed, Quality, Fit/Crop/Stretch, PiP, Fullscreen */}
-              <div className="relative flex items-center gap-0.5 sm:gap-1.5 shrink-0">
-                {/* Separate Audio Track Button */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHoverSeek(null);
-                    setActiveMenu((m) => (m === 'audio' ? 'none' : 'audio'));
-                  }}
-                  aria-label="Audio Language"
-                  className={`min-w-[34px] min-h-[36px] sm:min-h-[44px] px-1.5 sm:px-2.5 rounded-lg text-white hover:bg-white/15 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
-                    activeMenu === 'audio' ? 'bg-white/20' : ''
-                  }`}
-                >
-                  <AudioLines size={16} />
-                  <span className="hidden md:inline">Audio</span>
-                </button>
+              {/* Control Buttons Row */}
+              <div className="flex items-center justify-between gap-1 sm:gap-2">
+                {/* Left Cluster: Play, Volume (+ desktop slider), Tabular Timecode */}
+                <div className="flex items-center gap-0.5 sm:gap-1.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={togglePlayPause}
+                    aria-label={isPlayLoading ? 'Loading stream' : isPlaying ? 'Pause' : 'Play'}
+                    className="min-w-[34px] min-h-[36px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-xl text-white hover:bg-white/[0.14] transition cursor-pointer shrink-0"
+                  >
+                    {isPlayLoading ? (
+                      <Loader2 size={18} className="animate-spin" />
+                    ) : isPlaying ? (
+                      <Pause size={18} fill="currentColor" />
+                    ) : (
+                      <Play size={18} fill="currentColor" />
+                    )}
+                  </button>
 
-                {/* Separate Subtitles Button */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHoverSeek(null);
-                    setActiveMenu((m) => (m === 'subtitles' ? 'none' : 'subtitles'));
-                  }}
-                  aria-label="Subtitles"
-                  className={`min-w-[34px] min-h-[36px] sm:min-h-[44px] px-1.5 sm:px-2.5 rounded-lg text-white hover:bg-white/15 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
-                    activeMenu === 'subtitles' || selectedSubtitleId !== 'off' ? 'bg-white/20' : ''
-                  }`}
-                >
-                  <Captions size={17} />
-                  <span className="hidden md:inline">CC</span>
-                </button>
+                  {/* Volume Control */}
+                  <div className="flex items-center gap-1 group/vol shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleToggleMute}
+                      aria-label={isMuted ? 'Unmute' : 'Mute'}
+                      className="min-w-[34px] min-h-[36px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-xl text-white hover:bg-white/[0.14] transition cursor-pointer"
+                    >
+                      {isMuted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
+                    </button>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={isMuted ? 0 : volume}
+                      onChange={(e) => handleVolumeChange(Number(e.target.value))}
+                      aria-label="Volume"
+                      className="hidden lg:block w-20 accent-white cursor-pointer h-1.5"
+                    />
+                  </div>
 
-                {/* Speed Selector (always placed right next to Video Quality) */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHoverSeek(null);
-                    setActiveMenu((m) => (m === 'speed' ? 'none' : 'speed'));
-                  }}
-                  aria-label="Playback speed"
-                  className="min-w-[40px] min-h-[36px] sm:min-h-[44px] px-1.5 sm:px-2.5 rounded-lg text-white hover:bg-white/15 flex items-center justify-center gap-1 text-[11px] sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Gauge size={16} />
-                  <span className="tabular-nums">{playbackRate}x</span>
-                </button>
+                  {/* Desktop & Tablet Tabular Timecode */}
+                  <div className="hidden sm:flex items-center text-xs sm:text-sm font-medium text-white tabular-nums whitespace-nowrap pl-1">
+                    <span>{formatClock(currentTime)}</span>
+                    <span className="text-white/60 mx-1">/</span>
+                    <span className="text-white/75">{formatClock(duration)}</span>
+                  </div>
+                </div>
 
-                {/* Video Quality Selector (directly beside Speed) */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHoverSeek(null);
-                    setActiveMenu((m) => (m === 'quality' ? 'none' : 'quality'));
-                  }}
-                  aria-label="Video quality"
-                  className="min-w-[34px] min-h-[36px] sm:min-h-[44px] px-1.5 sm:px-2.5 rounded-lg text-white hover:bg-white/15 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <SlidersHorizontal size={16} />
-                  <span className="hidden sm:inline tabular-nums">{activeQualityLabel}</span>
-                </button>
+                {/* Right Cluster: Audio, CC, Speed, Quality, Fit/Crop/Stretch icon, PiP, Fullscreen */}
+                <div className="relative flex items-center gap-0.5 sm:gap-1 shrink-0">
+                  {/* Separate Audio Track Button */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHoverSeek(null);
+                      setActiveMenu((m) => (m === 'audio' ? 'none' : 'audio'));
+                    }}
+                    aria-label="Audio Language"
+                    className={`min-w-[34px] min-h-[36px] sm:min-h-[44px] px-1.5 sm:px-2.5 rounded-xl text-white hover:bg-white/[0.14] flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      activeMenu === 'audio' ? 'bg-white/20' : ''
+                    }`}
+                  >
+                    <AudioLines size={16} />
+                    <span className="hidden md:inline">Audio</span>
+                  </button>
 
-                {/* Aspect / Scale Mode Cycle Button: Fit / Crop / Stretch (icon-only) */}
-                <button
-                  type="button"
-                  onClick={handleCycleScaleMode}
-                  aria-label={`Screen mode: ${SCALE_MODE_META[scaleMode].label}`}
-                  title={`Screen: ${SCALE_MODE_META[scaleMode].label} (Fit / Crop / Stretch)`}
-                  className={`min-w-[34px] min-h-[36px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-lg text-white hover:bg-white/15 transition cursor-pointer shrink-0 ${
-                    scaleMode !== 'fit' ? 'bg-white/20' : ''
-                  }`}
-                >
-                  {scaleMode === 'fit' ? (
-                    <Ratio size={16} />
-                  ) : scaleMode === 'crop' ? (
-                    <Crop size={16} />
-                  ) : (
-                    <MoveHorizontal size={16} />
+                  {/* Separate Subtitles Button */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHoverSeek(null);
+                      setActiveMenu((m) => (m === 'subtitles' ? 'none' : 'subtitles'));
+                    }}
+                    aria-label="Subtitles"
+                    className={`min-w-[34px] min-h-[36px] sm:min-h-[44px] px-1.5 sm:px-2.5 rounded-xl text-white hover:bg-white/[0.14] flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      activeMenu === 'subtitles' || selectedSubtitleId !== 'off' ? 'bg-white/20' : ''
+                    }`}
+                  >
+                    <Captions size={17} />
+                    <span className="hidden md:inline">CC</span>
+                  </button>
+
+                  {/* Speed Selector (right next to Video Quality) */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHoverSeek(null);
+                      setActiveMenu((m) => (m === 'speed' ? 'none' : 'speed'));
+                    }}
+                    aria-label="Playback speed"
+                    className="min-w-[40px] min-h-[36px] sm:min-h-[44px] px-1.5 sm:px-2.5 rounded-xl text-white hover:bg-white/[0.14] flex items-center justify-center gap-1 text-[11px] sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Gauge size={16} />
+                    <span className="tabular-nums">{playbackRate}x</span>
+                  </button>
+
+                  {/* Video Quality Selector (shows live adaptive Auto resolution on desktop/tablet) */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHoverSeek(null);
+                      setActiveMenu((m) => (m === 'quality' ? 'none' : 'quality'));
+                    }}
+                    aria-label="Video quality"
+                    className="min-w-[34px] min-h-[36px] sm:min-h-[44px] px-1.5 sm:px-2.5 rounded-xl text-white hover:bg-white/[0.14] flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <SlidersHorizontal size={16} />
+                    <span className="hidden sm:inline tabular-nums">{activeQualityLabel}</span>
+                  </button>
+
+                  {/* Aspect / Scale Mode Cycle Button: Fit / Crop / Stretch (icon-only) */}
+                  <button
+                    type="button"
+                    onClick={handleCycleScaleMode}
+                    aria-label={`Screen mode: ${SCALE_MODE_META[scaleMode].label}`}
+                    title={`Screen: ${SCALE_MODE_META[scaleMode].label} (Fit / Crop / Stretch)`}
+                    className={`min-w-[34px] min-h-[36px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-xl text-white hover:bg-white/[0.14] transition cursor-pointer shrink-0 ${
+                      scaleMode !== 'fit' ? 'bg-white/20' : ''
+                    }`}
+                  >
+                    {scaleMode === 'fit' ? (
+                      <Ratio size={16} />
+                    ) : scaleMode === 'crop' ? (
+                      <Crop size={16} />
+                    ) : (
+                      <MoveHorizontal size={16} />
+                    )}
+                  </button>
+
+                  {/* Picture-in-Picture (PiP) Button */}
+                  <button
+                    type="button"
+                    onClick={handleTogglePip}
+                    aria-label={isPipActive ? 'Exit Picture in Picture' : 'Picture in Picture'}
+                    title="Picture in Picture"
+                    className={`min-w-[34px] min-h-[36px] sm:min-w-[44px] sm:min-h-[44px] px-1.5 sm:px-2.5 rounded-xl text-white hover:bg-white/[0.14] flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      isPipActive ? 'bg-white/20' : ''
+                    }`}
+                  >
+                    <PictureInPicture2 size={17} />
+                    <span className="hidden lg:inline">PiP</span>
+                  </button>
+
+                  {/* Fullscreen */}
+                  <button
+                    type="button"
+                    onClick={handleToggleFullscreen}
+                    aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+                    className="min-w-[34px] min-h-[36px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-xl text-white hover:bg-white/[0.14] transition cursor-pointer shrink-0"
+                  >
+                    {isFullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
+                  </button>
+
+                  {/* POPOVER: Playback Speed */}
+                  {activeMenu === 'speed' && (
+                    <div className="absolute bottom-[calc(100%+12px)] right-0 w-44 max-w-[calc(100vw_-_24px)] max-h-[min(50vh,calc(100vh_-_185px))] overflow-y-auto rounded-2xl bg-[#0c0c14]/90 backdrop-blur-3xl border border-white/20 p-1.5 shadow-[0_24px_64px_rgba(0,0,0,0.85),inset_0_1px_1px_rgba(255,255,255,0.16)] z-50">
+                      <div className="px-2.5 py-1.5 text-xs font-semibold text-white/70 border-b border-white/10 mb-1">
+                        Playback Speed
+                      </div>
+                      {SPEED_OPTIONS.map((rate) => {
+                        const active = playbackRate === rate;
+                        return (
+                          <button
+                            key={rate}
+                            type="button"
+                            onClick={() => handleSelectSpeed(rate)}
+                            className={`w-full min-h-[36px] px-2.5 rounded-xl flex items-center justify-between text-xs sm:text-sm font-medium transition cursor-pointer ${
+                              active ? 'bg-white text-black font-semibold' : 'text-white hover:bg-white/15'
+                            }`}
+                          >
+                            <span className="tabular-nums">{rate === 1 ? '1x Normal' : `${rate}x`}</span>
+                            {active && <Check size={14} />}
+                          </button>
+                        );
+                      })}
+                    </div>
                   )}
-                </button>
 
-                {/* Picture-in-Picture (PiP) Button */}
-                <button
-                  type="button"
-                  onClick={handleTogglePip}
-                  aria-label={isPipActive ? 'Exit Picture in Picture' : 'Picture in Picture'}
-                  title="Picture in Picture"
-                  className={`min-w-[34px] min-h-[36px] sm:min-w-[44px] sm:min-h-[44px] px-1.5 sm:px-2.5 rounded-lg text-white hover:bg-white/15 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
-                    isPipActive ? 'bg-white/20' : ''
-                  }`}
-                >
-                  <PictureInPicture2 size={17} />
-                  <span className="hidden lg:inline">PiP</span>
-                </button>
-
-                {/* Fullscreen */}
-                <button
-                  type="button"
-                  onClick={handleToggleFullscreen}
-                  aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-                  className="min-w-[34px] min-h-[36px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-lg text-white hover:bg-white/15 transition cursor-pointer shrink-0"
-                >
-                  {isFullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
-                </button>
-
-                {/* POPOVER: Playback Speed */}
-                {activeMenu === 'speed' && (
-                  <div className="absolute bottom-[calc(100%+10px)] right-0 w-44 max-w-[calc(100vw_-_24px)] max-h-[min(50vh,calc(100vh_-_185px))] overflow-y-auto rounded-xl bg-black/95 backdrop-blur-xl border border-white/15 p-1.5 shadow-2xl z-50">
-                    <div className="px-2.5 py-1.5 text-xs font-semibold text-white/70 border-b border-white/10 mb-1">
-                      Playback Speed
+                  {/* POPOVER: Quality */}
+                  {activeMenu === 'quality' && (
+                    <div className="absolute bottom-[calc(100%+12px)] right-0 w-52 max-w-[calc(100vw_-_24px)] max-h-[min(50vh,calc(100vh_-_185px))] overflow-y-auto rounded-2xl bg-[#0c0c14]/90 backdrop-blur-3xl border border-white/20 p-1.5 shadow-[0_24px_64px_rgba(0,0,0,0.85),inset_0_1px_1px_rgba(255,255,255,0.16)] z-50">
+                      <div className="px-2.5 py-1.5 text-xs font-semibold text-white/70 border-b border-white/10 mb-1">
+                        Video Quality
+                      </div>
+                      {qualityLevels.map((lvl) => {
+                        const active = selectedQualityIndex === lvl.index;
+                        const labelText =
+                          lvl.index === -1 && autoActiveHeight
+                            ? `Auto (${autoActiveHeight}p)`
+                            : lvl.label;
+                        return (
+                          <button
+                            key={`${lvl.index}-${lvl.label}`}
+                            type="button"
+                            onClick={() => handleSelectQuality(lvl.index, lvl.label)}
+                            className={`w-full min-h-[36px] px-2.5 rounded-xl flex items-center justify-between text-xs sm:text-sm font-medium transition cursor-pointer ${
+                              active ? 'bg-white text-black font-semibold' : 'text-white hover:bg-white/15'
+                            }`}
+                          >
+                            <span className="tabular-nums">{labelText}</span>
+                            {active && <Check size={14} />}
+                          </button>
+                        );
+                      })}
                     </div>
-                    {SPEED_OPTIONS.map((rate) => {
-                      const active = playbackRate === rate;
-                      return (
+                  )}
+
+                  {/* POPOVER: Separate Audio Tracks */}
+                  {activeMenu === 'audio' && (
+                    <div className="absolute bottom-[calc(100%+12px)] right-0 w-56 sm:w-64 max-w-[calc(100vw_-_24px)] max-h-[min(50vh,calc(100vh_-_185px))] overflow-y-auto rounded-2xl bg-[#0c0c14]/90 backdrop-blur-3xl border border-white/20 p-1.5 shadow-[0_24px_64px_rgba(0,0,0,0.85),inset_0_1px_1px_rgba(255,255,255,0.16)] z-50">
+                      <div className="px-2.5 py-1.5 text-xs font-semibold text-white/70 border-b border-white/10 mb-1">
+                        Audio Language ({audioTracks.length || 1})
+                      </div>
+                      <div className="space-y-1">
+                        {audioTracks.length > 0 ? (
+                          audioTracks.map((aud) => {
+                            const active = selectedAudioIndex === aud.index;
+                            return (
+                              <button
+                                key={`${aud.index}-${aud.label}`}
+                                type="button"
+                                onClick={() => handleSelectAudio(aud.index, aud.label)}
+                                className={`w-full min-h-[36px] px-2.5 rounded-xl flex items-center justify-between text-xs sm:text-sm font-medium transition cursor-pointer ${
+                                  active
+                                    ? 'bg-white text-black font-semibold'
+                                    : 'text-white hover:bg-white/15'
+                                }`}
+                              >
+                                <span className="truncate">{aud.label}</span>
+                                {active && <Check size={14} />}
+                              </button>
+                            );
+                          })
+                        ) : (
+                          <div className="px-2.5 py-2.5 rounded-xl bg-white text-black text-xs sm:text-sm font-semibold flex items-center justify-between">
+                            <span>Default Audio</span>
+                            <Check size={14} />
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* POPOVER: Separate Subtitles */}
+                  {activeMenu === 'subtitles' && (
+                    <div className="absolute bottom-[calc(100%+12px)] right-0 w-56 sm:w-64 max-w-[calc(100vw_-_24px)] max-h-[min(50vh,calc(100vh_-_185px))] overflow-y-auto rounded-2xl bg-[#0c0c14]/90 backdrop-blur-3xl border border-white/20 p-1.5 shadow-[0_24px_64px_rgba(0,0,0,0.85),inset_0_1px_1px_rgba(255,255,255,0.16)] z-50">
+                      <div className="px-2.5 py-1.5 text-xs font-semibold text-white/70 border-b border-white/10 mb-1">
+                        Subtitles ({allSubtitles.length})
+                      </div>
+                      <div className="space-y-1">
                         <button
-                          key={rate}
                           type="button"
-                          onClick={() => handleSelectSpeed(rate)}
-                          className={`w-full min-h-[36px] px-2.5 rounded-lg flex items-center justify-between text-xs sm:text-sm font-medium transition cursor-pointer ${
-                            active ? 'bg-white text-black font-semibold' : 'text-white hover:bg-white/15'
+                          onClick={() => handleSelectSubtitle('off', 'Off')}
+                          className={`w-full min-h-[36px] px-2.5 rounded-xl flex items-center justify-between text-xs sm:text-sm font-medium transition cursor-pointer ${
+                            selectedSubtitleId === 'off'
+                              ? 'bg-white text-black font-semibold'
+                              : 'text-white hover:bg-white/15'
                           }`}
                         >
-                          <span className="tabular-nums">{rate === 1 ? '1x Normal' : `${rate}x`}</span>
-                          {active && <Check size={14} />}
+                          <span>Off</span>
+                          {selectedSubtitleId === 'off' && <Check size={14} />}
                         </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* POPOVER: Quality */}
-                {activeMenu === 'quality' && (
-                  <div className="absolute bottom-[calc(100%+10px)] right-0 w-48 max-w-[calc(100vw_-_24px)] max-h-[min(50vh,calc(100vh_-_185px))] overflow-y-auto rounded-xl bg-black/95 backdrop-blur-xl border border-white/15 p-1.5 shadow-2xl z-50">
-                    <div className="px-2.5 py-1.5 text-xs font-semibold text-white/70 border-b border-white/10 mb-1">
-                      Video Quality
-                    </div>
-                    {qualityLevels.map((lvl) => {
-                      const active = selectedQualityIndex === lvl.index;
-                      return (
-                        <button
-                          key={`${lvl.index}-${lvl.label}`}
-                          type="button"
-                          onClick={() => handleSelectQuality(lvl.index, lvl.label)}
-                          className={`w-full min-h-[36px] px-2.5 rounded-lg flex items-center justify-between text-xs sm:text-sm font-medium transition cursor-pointer ${
-                            active ? 'bg-white text-black font-semibold' : 'text-white hover:bg-white/15'
-                          }`}
-                        >
-                          <span className="tabular-nums">{lvl.label}</span>
-                          {active && <Check size={14} />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* POPOVER: Separate Audio Tracks */}
-                {activeMenu === 'audio' && (
-                  <div className="absolute bottom-[calc(100%+10px)] right-0 w-56 sm:w-64 max-w-[calc(100vw_-_24px)] max-h-[min(50vh,calc(100vh_-_185px))] overflow-y-auto rounded-xl bg-black/95 backdrop-blur-xl border border-white/15 p-1.5 shadow-2xl z-50">
-                    <div className="px-2.5 py-1.5 text-xs font-semibold text-white/70 border-b border-white/10 mb-1">
-                      Audio Language ({audioTracks.length || 1})
-                    </div>
-                    <div className="space-y-1">
-                      {audioTracks.length > 0 ? (
-                        audioTracks.map((aud) => {
-                          const active = selectedAudioIndex === aud.index;
+                        {allSubtitles.map((sub) => {
+                          const active = selectedSubtitleId === sub.id;
                           return (
                             <button
-                              key={`${aud.index}-${aud.label}`}
+                              key={sub.id}
                               type="button"
-                              onClick={() => handleSelectAudio(aud.index, aud.label)}
-                              className={`w-full min-h-[36px] px-2.5 rounded-lg flex items-center justify-between text-xs sm:text-sm font-medium transition cursor-pointer ${
+                              onClick={() => handleSelectSubtitle(sub.id, sub.label)}
+                              className={`w-full min-h-[36px] px-2.5 rounded-xl flex items-center justify-between text-xs sm:text-sm font-medium transition cursor-pointer ${
                                 active
                                   ? 'bg-white text-black font-semibold'
                                   : 'text-white hover:bg-white/15'
                               }`}
                             >
-                              <span className="truncate">{aud.label}</span>
+                              <span className="truncate">{sub.label}</span>
                               {active && <Check size={14} />}
                             </button>
                           );
-                        })
-                      ) : (
-                        <div className="px-2.5 py-2.5 rounded-lg bg-white text-black text-xs sm:text-sm font-semibold flex items-center justify-between">
-                          <span>Default Audio</span>
-                          <Check size={14} />
-                        </div>
-                      )}
+                        })}
+                        {allSubtitles.length === 0 && (
+                          <p className="px-2.5 py-2 text-xs text-white/60">
+                            No subtitle tracks detected for this stream.
+                          </p>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                )}
-
-                {/* POPOVER: Separate Subtitles */}
-                {activeMenu === 'subtitles' && (
-                  <div className="absolute bottom-[calc(100%+10px)] right-0 w-56 sm:w-64 max-w-[calc(100vw_-_24px)] max-h-[min(50vh,calc(100vh_-_185px))] overflow-y-auto rounded-xl bg-black/95 backdrop-blur-xl border border-white/15 p-1.5 shadow-2xl z-50">
-                    <div className="px-2.5 py-1.5 text-xs font-semibold text-white/70 border-b border-white/10 mb-1">
-                      Subtitles ({allSubtitles.length})
-                    </div>
-                    <div className="space-y-1">
-                      <button
-                        type="button"
-                        onClick={() => handleSelectSubtitle('off', 'Off')}
-                        className={`w-full min-h-[36px] px-2.5 rounded-lg flex items-center justify-between text-xs sm:text-sm font-medium transition cursor-pointer ${
-                          selectedSubtitleId === 'off'
-                            ? 'bg-white text-black font-semibold'
-                            : 'text-white hover:bg-white/15'
-                        }`}
-                      >
-                        <span>Off</span>
-                        {selectedSubtitleId === 'off' && <Check size={14} />}
-                      </button>
-                      {allSubtitles.map((sub) => {
-                        const active = selectedSubtitleId === sub.id;
-                        return (
-                          <button
-                            key={sub.id}
-                            type="button"
-                            onClick={() => handleSelectSubtitle(sub.id, sub.label)}
-                            className={`w-full min-h-[36px] px-2.5 rounded-lg flex items-center justify-between text-xs sm:text-sm font-medium transition cursor-pointer ${
-                              active
-                                ? 'bg-white text-black font-semibold'
-                                : 'text-white hover:bg-white/15'
-                            }`}
-                          >
-                            <span className="truncate">{sub.label}</span>
-                            {active && <Check size={14} />}
-                          </button>
-                        );
-                      })}
-                      {allSubtitles.length === 0 && (
-                        <p className="px-2.5 py-2 text-xs text-white/60">
-                          No subtitle tracks detected for this stream.
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -2664,15 +2719,15 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         )}
       </div>
 
-      {/* TV SEASON & EPISODE DRAWER */}
+      {/* TV SEASON & EPISODE DRAWER (iOS 27 Liquid Glass) */}
       {mediaType === 'tv' && isEpisodeDrawerOpen && (
         <div
           data-player-ui="true"
-          className="absolute inset-0 z-50 bg-black/60 backdrop-blur-sm flex justify-end"
+          className="absolute inset-0 z-50 bg-black/55 backdrop-blur-md flex justify-end"
           onClick={() => setIsEpisodeDrawerOpen(false)}
         >
           <div
-            className="w-full sm:w-[400px] h-full bg-[#09090d]/95 border-l border-white/15 flex flex-col text-white shadow-2xl"
+            className="w-full sm:w-[400px] h-full bg-[#0b0b13]/90 backdrop-blur-3xl border-l border-white/20 flex flex-col text-white shadow-[0_24px_64px_rgba(0,0,0,0.9),inset_0_1px_1px_rgba(255,255,255,0.16)]"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Drawer Header */}

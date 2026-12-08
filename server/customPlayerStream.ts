@@ -1116,8 +1116,8 @@ export async function handleCustomPlayerStreamResolve(
   );
 }
 
-const DIRECT_SEG_ALLOW_TTL_MS = 30 * 60 * 1000;
-const DIRECT_SEG_DENY_TTL_MS = 30 * 1000;
+const DIRECT_SEG_ALLOW_TTL_MS = 6 * 60 * 60 * 1000;
+const DIRECT_SEG_DENY_TTL_MS = 5 * 60 * 1000;
 const directCorsSegmentHostCache = new Map<string, { allowed: boolean; checkedAt: number }>();
 
 async function canFetchSegmentDirectly(sampleSegmentUrl: string): Promise<boolean> {

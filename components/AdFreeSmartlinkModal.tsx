@@ -9,7 +9,7 @@ import {
   shouldAutoShowAdFreePopup,
 } from '../utils/smartlink';
 
-const POST_CLICK_WAIT_MS = 15 * 1000;
+const POST_CLICK_WAIT_MS = 20 * 1000;
 
 const isDirectPlayerRoute = (): boolean => {
   if (typeof window === 'undefined') return false;
@@ -125,15 +125,17 @@ export const AdFreeSmartlinkModal: React.FC = () => {
           >
             {isWaitingUnlock ? <Clock size={22} /> : <ShieldCheck size={22} />}
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0 pr-8">
             <p className="text-[11px] font-bold uppercase tracking-wider text-neutral-400">
               MooFlix Pass
             </p>
             <h2
               id="ad-free-popup-title"
-              className="text-lg sm:text-xl font-bold text-white leading-tight tracking-tight"
+              className="text-base sm:text-lg font-bold text-white leading-snug tracking-tight"
             >
-              {isWaitingUnlock ? 'Unlocking 5 Hours Ad-Free' : 'Unlock 5 Hours Ad-Free'}
+              {isWaitingUnlock
+                ? 'Please complete the task'
+                : 'Complete the task to unlock unlimited free content'}
             </h2>
           </div>
         </div>
@@ -141,7 +143,8 @@ export const AdFreeSmartlinkModal: React.FC = () => {
         {isWaitingUnlock ? (
           <div className="relative space-y-4">
             <p className="text-sm text-neutral-300 leading-relaxed">
-              Your 5 hours ad-free access is activating. It will unlock automatically in a moment.
+              Please complete the task in the opened page to unlock{' '}
+              <span className="text-white font-semibold tabular-nums">5 hours</span> of unlimited free ad-free content.
             </p>
 
             {smartlinkUrl ? (
@@ -151,7 +154,7 @@ export const AdFreeSmartlinkModal: React.FC = () => {
                 rel="noopener noreferrer"
                 className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-gradient-to-r from-[#e50914] to-[#b90710] hover:from-[#f40612] hover:to-[#d10813] active:scale-[0.98] text-white font-bold text-sm shadow-lg shadow-[#e50914]/30 flex items-center justify-center gap-2 transition-all cursor-pointer text-center"
               >
-                <span>15 seconds to unlock click here</span>
+                <span>Click Here</span>
                 <ExternalLink size={16} className="shrink-0" />
               </a>
             ) : (
@@ -159,7 +162,7 @@ export const AdFreeSmartlinkModal: React.FC = () => {
                 type="button"
                 className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-gradient-to-r from-[#e50914] to-[#b90710] hover:from-[#f40612] hover:to-[#d10813] active:scale-[0.98] text-white font-bold text-sm shadow-lg shadow-[#e50914]/30 flex items-center justify-center gap-2 transition-all cursor-pointer text-center"
               >
-                <span>15 seconds to unlock click here</span>
+                <span>Click Here</span>
                 <ExternalLink size={16} className="shrink-0" />
               </button>
             )}
@@ -167,14 +170,14 @@ export const AdFreeSmartlinkModal: React.FC = () => {
         ) : (
           <div className="relative space-y-4">
             <p className="text-sm text-neutral-300 leading-relaxed">
-              Tap once to visit our sponsor link and unlock{' '}
-              <span className="text-white font-semibold tabular-nums">5 hours</span> of smooth, ad-free streaming.
+              Complete one quick task to unlock{' '}
+              <span className="text-white font-semibold tabular-nums">5 hours</span> of unlimited free, ad-free content.
             </p>
 
             <div className="rounded-xl bg-white/[0.04] border border-white/10 px-4 py-3 flex items-center justify-between">
               <span className="text-xs font-medium text-neutral-400 flex items-center gap-2">
                 <Clock size={15} className="text-[#ff4d57]" />
-                Ad-Free Access
+                Unlimited Free Access
               </span>
               <span className="text-sm font-bold text-white tabular-nums">
                 5 Hours (05:00:00)
@@ -189,7 +192,7 @@ export const AdFreeSmartlinkModal: React.FC = () => {
                 onClick={handleAdClick}
                 className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-gradient-to-r from-[#e50914] to-[#b90710] hover:from-[#f40612] hover:to-[#d10813] active:scale-[0.98] text-white font-bold text-sm shadow-lg shadow-[#e50914]/30 flex items-center justify-center gap-2 transition-all cursor-pointer"
               >
-                <span>Unlock 5 Hours Ad-Free</span>
+                <span>Click Here</span>
                 <ExternalLink size={16} className="shrink-0" />
               </a>
             ) : (
@@ -198,7 +201,7 @@ export const AdFreeSmartlinkModal: React.FC = () => {
                 onClick={handleAdClick}
                 className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-gradient-to-r from-[#e50914] to-[#b90710] hover:from-[#f40612] hover:to-[#d10813] active:scale-[0.98] text-white font-bold text-sm shadow-lg shadow-[#e50914]/30 flex items-center justify-center gap-2 transition-all cursor-pointer"
               >
-                <span>Unlock 5 Hours Ad-Free</span>
+                <span>Click Here</span>
                 <ExternalLink size={16} className="shrink-0" />
               </button>
             )}

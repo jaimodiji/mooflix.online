@@ -240,12 +240,15 @@ export const savePreferredServer = (serverNo: ServerProvider | string | number):
 };
 
 function extractProviderPrefix(sourceId?: string): string {
-  return String(sourceId || '').trim().replace(/-\d+$/, '');
+  const clean = String(sourceId || '').trim().toLowerCase();
+  if (clean === 'nitro' || clean === 'nitro-hls') return 'nitro-primary';
+  return clean.replace(/-\d+$/, '');
 }
 
 export interface StreamProviderPref {
   prefix: string;
   label: string;
+  id?: string;
 }
 
 export const getPreferredStreamProvider = (): StreamProviderPref | null => {
@@ -254,8 +257,9 @@ export const getPreferredStreamProvider = (): StreamProviderPref | null => {
     const raw = localStorage.getItem(PREF_STREAM_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (parsed && (parsed.prefix || parsed.label)) {
+    if (parsed && (parsed.prefix || parsed.label || parsed.id)) {
       return {
+        id: parsed.id ? String(parsed.id) : undefined,
         prefix: String(parsed.prefix || ''),
         label: String(parsed.label || ''),
       };
@@ -270,6 +274,7 @@ export const savePreferredStreamProvider = (sourceId: string | undefined, label:
     localStorage.setItem(
       PREF_STREAM_KEY,
       JSON.stringify({
+        id: String(sourceId || '').trim(),
         prefix: extractProviderPrefix(sourceId),
         label: String(label || '').trim(),
       })
@@ -281,12 +286,20 @@ export const orderSourcesByPreference = <T extends { id?: string; label: string 
   const pref = getPreferredStreamProvider();
   if (!pref || sources.length <= 1) return sources;
 
-  const prefIdx = sources.findIndex((src) => {
-    const srcPrefix = extractProviderPrefix(src.id);
-    if (pref.prefix && srcPrefix && srcPrefix === pref.prefix) return true;
-    if (pref.label && src.label.toLowerCase() === pref.label.toLowerCase()) return true;
-    return false;
-  });
+  const prefIdLower = String(pref.id || '').trim().toLowerCase();
+  const prefLabelLower = pref.label.trim().toLowerCase();
+  const prefPrefix = pref.prefix || extractProviderPrefix(pref.id);
+
+  let prefIdx = -1;
+  if (prefLabelLower) {
+    prefIdx = sources.findIndex((src) => src.label.trim().toLowerCase() === prefLabelLower);
+  }
+  if (prefIdx === -1 && prefIdLower) {
+    prefIdx = sources.findIndex((src) => String(src.id || '').trim().toLowerCase() === prefIdLower);
+  }
+  if (prefIdx === -1 && prefPrefix) {
+    prefIdx = sources.findIndex((src) => extractProviderPrefix(src.id) === prefPrefix);
+  }
 
   if (prefIdx <= 0) return sources;
   const preferred = sources[prefIdx];
