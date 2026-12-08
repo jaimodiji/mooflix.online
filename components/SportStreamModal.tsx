@@ -1,16 +1,11 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import Hls from 'hls.js';
 import {
   ArrowLeft,
-  Tv,
+  Server,
+  ChevronDown,
+  Check,
   RefreshCw,
-  Play,
-  Pause,
-  Volume2,
-  VolumeX,
-  Maximize,
-  Minimize,
 } from 'lucide-react';
 import {
   APIMatch,
@@ -19,6 +14,11 @@ import {
   formatMatchTime,
 } from '../services/sportsService';
 import { bindFullscreenLandscapeLock } from '../utils/playerUtils';
+import {
+  CustomHlsPlayer,
+  PlayerServerOption,
+  StreamSourceOption,
+} from './CustomHlsPlayer';
 
 interface SportStreamModalProps {
   match: APIMatch;
@@ -55,10 +55,56 @@ function extractOndemandStreamId(match: APIMatch, sources: StreamSource[]): stri
     }
   }
   if (match.rawOnDemandStream?.id) return String(match.rawOnDemandStream.id).trim();
-  if (match.id && !String(match.id).startsWith('channel-') && !String(match.id).startsWith('vod-')) {
+  if (
+    match.id &&
+    !String(match.id).startsWith('channel-') &&
+    !String(match.id).startsWith('vod-')
+  ) {
     return String(match.id).trim();
   }
   return '';
+}
+
+function isCustomPlayableUrl(url: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower.includes('messi.damitv.st/c/')) return false;
+  if (lower.startsWith('/api/stream-proxy')) return true;
+  try {
+    const parsed = new URL(trimmed, 'https://mooflix.online');
+    const inner = parsed.searchParams.get('url') || trimmed;
+    const path = new URL(inner, 'https://mooflix.online').pathname.toLowerCase();
+    return /\.(m3u8|mp4|m4v|webm)$/i.test(path);
+  } catch {
+    return /\.(m3u8|mp4|m4v|webm)(\?|$)/i.test(lower);
+  }
+}
+
+function toCustomPlayerUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return trimmed;
+  if (trimmed.startsWith('/api/stream-proxy')) return trimmed;
+  try {
+    const parsed = new URL(trimmed, 'https://mooflix.online');
+    if (
+      parsed.pathname.toLowerCase().endsWith('.m3u8') &&
+      /^https?:\/\//i.test(trimmed)
+    ) {
+      return `/api/stream-proxy?url=${encodeURIComponent(trimmed)}`;
+    }
+  } catch {}
+  return trimmed;
+}
+
+function inferCustomStreamType(url: string): 'hls' | 'mp4' {
+  try {
+    const u = new URL(url, 'https://mooflix.online');
+    const inner = u.searchParams.get('url') || url;
+    const path = new URL(inner, 'https://mooflix.online').pathname.toLowerCase();
+    if (/\.(mp4|m4v|webm)$/i.test(path)) return 'mp4';
+  } catch {}
+  return 'hls';
 }
 
 export const SportStreamModal: React.FC<SportStreamModalProps> = ({
@@ -67,26 +113,21 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const hlsRef = useRef<Hls | null>(null);
 
   const [streams, setStreams] = useState<UnifiedSportServer[]>([]);
   const [selectedStreamIndex, setSelectedStreamIndex] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
+  const [resolvingList, setResolvingList] = useState<boolean>(true);
   const [iframeKey, setIframeKey] = useState<number>(0);
   const [isFeedMenuOpen, setIsFeedMenuOpen] = useState<boolean>(false);
   const [bypassProxy, setBypassProxy] = useState<boolean>(false);
   const [streamTimedOut, setStreamTimedOut] = useState<boolean>(false);
-  const [isPlaying, setIsPlaying] = useState<boolean>(true);
-  const [isMuted, setIsMuted] = useState<boolean>(false);
-  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
-  const [needsUnmuteTap, setNeedsUnmuteTap] = useState<boolean>(false);
 
   const failedIndicesRef = useRef<Set<number>>(new Set());
-  const hadHlsPlaybackRef = useRef<boolean>(false);
 
   const ppv = match.rawPpvStream;
   const timeInfo = formatMatchTime(match.date, ppv?.starts_at);
+  const isVodMatch = String(match.id || '').startsWith('vod-');
 
   useEffect(() => {
     document.body.classList.add('player-active');
@@ -95,14 +136,15 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     };
   }, []);
 
-  // Load iframe sources + direct HLS extraction in parallel
+  // Load all sources and promote custom-playable HLS/MP4 feeds ahead of iframe embeds
   useEffect(() => {
     let isMounted = true;
+    setResolvingList(true);
     setLoading(true);
     setStreamTimedOut(false);
     setBypassProxy(false);
+    setIsFeedMenuOpen(false);
     failedIndicesRef.current = new Set();
-    hadHlsPlaybackRef.current = false;
 
     async function loadStreams() {
       const baseSources = await fetchAllStreamsForMatch(match);
@@ -129,7 +171,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
                 hd: hs.hd !== false,
                 embedUrl: String(hs.url || ''),
                 source: `Server ${i + 1}`,
-                serverName: hs.label || `Server ${i + 1}`,
+                serverName: hs.label || `Live HD ${i + 1}`,
                 isDirectHls: true,
               }));
             }
@@ -139,19 +181,46 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
 
       if (!isMounted) return;
 
-      const combined: UnifiedSportServer[] = [
-        ...hlsServers,
-        ...(baseSources as UnifiedSportServer[]),
-      ].map((s, idx) => ({
-        ...s,
-        streamNo: idx + 1,
-        source: `Server ${idx + 1}`,
-        serverName: s.isDirectHls ? `Server ${idx + 1} • Live HD` : `Server ${idx + 1}`,
-      }));
+      const directBaseServers: UnifiedSportServer[] = [];
+      const iframeBaseServers: UnifiedSportServer[] = [];
 
-      setStreams(combined);
+      (baseSources || []).forEach((s) => {
+        const rawUrl = (s.embedUrl || '').trim();
+        if (!rawUrl) return;
+        if (isCustomPlayableUrl(rawUrl)) {
+          directBaseServers.push({
+            ...s,
+            embedUrl: toCustomPlayerUrl(rawUrl),
+            isDirectHls: true,
+          });
+        } else {
+          iframeBaseServers.push({
+            ...s,
+            embedUrl: rawUrl,
+            isDirectHls: false,
+          });
+        }
+      });
+
+      const seenUrls = new Set<string>();
+      const merged: UnifiedSportServer[] = [];
+      [...hlsServers, ...directBaseServers, ...iframeBaseServers].forEach((entry) => {
+        const key = (entry.embedUrl || '').trim();
+        if (!key || seenUrls.has(key)) return;
+        seenUrls.add(key);
+        const idx = merged.length + 1;
+        merged.push({
+          ...entry,
+          streamNo: idx,
+          source: `Server ${idx}`,
+          serverName: entry.serverName || (entry.isDirectHls ? `Live HD ${idx}` : `Server ${idx}`),
+        });
+      });
+
+      setStreams(merged);
       setSelectedStreamIndex(0);
-      if (combined.length === 0) {
+      setResolvingList(false);
+      if (merged.length === 0 || merged[0]?.isDirectHls) {
         setLoading(false);
       }
     }
@@ -162,6 +231,9 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
       isMounted = false;
     };
   }, [match]);
+
+  const currentStream = streams[selectedStreamIndex] || streams[0];
+  const isDirectHls = Boolean(currentStream?.isDirectHls && currentStream?.embedUrl);
 
   const advanceToNextServer = useCallback(() => {
     if (streams.length === 0) {
@@ -174,9 +246,8 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     const nextIdx = streams.findIndex((_, idx) => !failedIndicesRef.current.has(idx));
 
     if (nextIdx !== -1) {
-      hadHlsPlaybackRef.current = false;
       setSelectedStreamIndex(nextIdx);
-      setLoading(true);
+      setLoading(!streams[nextIdx]?.isDirectHls);
       setStreamTimedOut(false);
       setIframeKey((k) => k + 1);
       return;
@@ -186,174 +257,18 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     setStreamTimedOut(true);
   }, [streams, selectedStreamIndex]);
 
-  const currentStream = streams[selectedStreamIndex] || streams[0];
-  const isDirectHls = Boolean(currentStream?.isDirectHls && currentStream?.embedUrl);
-
-  // Attach native HLS player for direct sports streams
+  // Watchdog only for external iframe backup servers (CustomHlsPlayer handles its own playback & recovery)
   useEffect(() => {
-    if (!isDirectHls || !currentStream?.embedUrl) {
-      if (hlsRef.current) {
-        try {
-          hlsRef.current.destroy();
-        } catch {}
-        hlsRef.current = null;
-      }
-      return;
-    }
-
-    const videoEl = videoRef.current;
-    if (!videoEl) return;
-
-    let cancelled = false;
-    hadHlsPlaybackRef.current = false;
-    setLoading(true);
-    setStreamTimedOut(false);
-    setNeedsUnmuteTap(false);
-
-    if (hlsRef.current) {
-      try {
-        hlsRef.current.destroy();
-      } catch {}
-      hlsRef.current = null;
-    }
-
-    const startPlay = () => {
-      if (cancelled || !videoEl) return;
-      videoEl.muted = false;
-      const playPromise = videoEl.play();
-      if (playPromise && typeof playPromise.catch === 'function') {
-        playPromise.catch(() => {
-          if (cancelled) return;
-          videoEl.muted = true;
-          setIsMuted(true);
-          setNeedsUnmuteTap(true);
-          videoEl.play().catch(() => {});
-        });
-      }
-    };
-
-    const src = currentStream.embedUrl;
-    if (Hls.isSupported()) {
-      const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: true,
-        backBufferLength: 30,
-        maxBufferLength: 24,
-        maxMaxBufferLength: 45,
-        manifestLoadingTimeOut: 9000,
-        fragLoadingTimeOut: 12000,
-        fragLoadingMaxRetry: 4,
-        levelLoadingMaxRetry: 4,
-      });
-      hlsRef.current = hls;
-
-      let netRecoverCount = 0;
-      let mediaRecoverCount = 0;
-
-      hls.loadSource(src);
-      hls.attachMedia(videoEl);
-
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        if (cancelled) return;
-        startPlay();
-      });
-
-      hls.on(Hls.Events.FRAG_BUFFERED, () => {
-        if (cancelled) return;
-        hadHlsPlaybackRef.current = true;
-        setLoading(false);
-        setStreamTimedOut(false);
-      });
-
-      hls.on(Hls.Events.ERROR, (_evt, data) => {
-        if (cancelled || !data?.fatal) return;
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRecoverCount < 3) {
-          netRecoverCount += 1;
-          try {
-            hls.startLoad();
-            return;
-          } catch {}
-        }
-        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoverCount < 3) {
-          mediaRecoverCount += 1;
-          try {
-            hls.recoverMediaError();
-            return;
-          } catch {}
-        }
-        if (!hadHlsPlaybackRef.current) {
-          advanceToNextServer();
-        }
-      });
-    } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
-      videoEl.src = src;
-      startPlay();
-    } else {
-      advanceToNextServer();
-    }
-
-    const onCanPlay = () => {
-      if (cancelled) return;
-      hadHlsPlaybackRef.current = true;
-      setLoading(false);
-      setStreamTimedOut(false);
-    };
-    const onPlay = () => setIsPlaying(true);
-    const onPause = () => setIsPlaying(false);
-    const onVolume = () => {
-      setIsMuted(videoEl.muted || videoEl.volume === 0);
-      if (!videoEl.muted && videoEl.volume > 0) setNeedsUnmuteTap(false);
-    };
-
-    videoEl.addEventListener('canplay', onCanPlay);
-    videoEl.addEventListener('playing', onCanPlay);
-    videoEl.addEventListener('play', onPlay);
-    videoEl.addEventListener('pause', onPause);
-    videoEl.addEventListener('volumechange', onVolume);
-
-    return () => {
-      cancelled = true;
-      videoEl.removeEventListener('canplay', onCanPlay);
-      videoEl.removeEventListener('playing', onCanPlay);
-      videoEl.removeEventListener('play', onPlay);
-      videoEl.removeEventListener('pause', onPause);
-      videoEl.removeEventListener('volumechange', onVolume);
-      if (hlsRef.current) {
-        try {
-          hlsRef.current.destroy();
-        } catch {}
-        hlsRef.current = null;
-      }
-      try {
-        videoEl.pause();
-        videoEl.removeAttribute('src');
-        videoEl.load();
-      } catch {}
-    };
-  }, [isDirectHls, currentStream?.embedUrl, iframeKey, advanceToNextServer]);
-
-  // Watchdog so slow connections do not hang forever while avoiding premature server cycling
-  useEffect(() => {
-    if (!loading || streams.length === 0) return;
+    if (!loading || isDirectHls || resolvingList || streams.length === 0) return;
     const timeoutId = setTimeout(() => {
-      if (hadHlsPlaybackRef.current) {
-        setLoading(false);
-        return;
-      }
       advanceToNextServer();
     }, 14000);
     return () => clearTimeout(timeoutId);
-  }, [loading, streams.length, selectedStreamIndex, iframeKey, bypassProxy, advanceToNextServer]);
+  }, [loading, isDirectHls, resolvingList, streams.length, selectedStreamIndex, iframeKey, bypassProxy, advanceToNextServer]);
 
   const handleClose = useCallback(() => {
     if (document.fullscreenElement) {
       document.exitFullscreen?.().catch(() => {});
-    }
-    if (hlsRef.current) {
-      try {
-        hlsRef.current.destroy();
-      } catch {}
-      hlsRef.current = null;
     }
     if (iframeRef.current) {
       try {
@@ -370,15 +285,10 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     return bindFullscreenLandscapeLock();
   }, []);
 
-  useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
-    document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
-  }, []);
-
-  // Listen for clean-stream proxy failover messages
+  // Listen for clean-stream proxy failover messages from iframe servers
   useEffect(() => {
     const handleStreamMessage = (event: MessageEvent) => {
+      if (isDirectHls) return;
       try {
         const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
         if (data && data.type === 'MOOFLIX_SPORTS_ERROR') {
@@ -388,7 +298,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     };
     window.addEventListener('message', handleStreamMessage);
     return () => window.removeEventListener('message', handleStreamMessage);
-  }, [advanceToNextServer]);
+  }, [advanceToNextServer, isDirectHls]);
 
   useEffect(() => {
     const originalOverflow = document.body.style.overflow;
@@ -413,13 +323,10 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
   }, [handleClose]);
 
   let rawEmbedUrl = !isDirectHls ? currentStream?.embedUrl || '' : '';
-
   if (rawEmbedUrl.includes('/player/jw/?')) {
     rawEmbedUrl = rawEmbedUrl.replace('/player/jw/?', '/player/hls/?v=542&');
   }
 
-  // ondemand.st embed & player pages trigger anti-proxy location checks inside clean-stream,
-  // so keep direct embed for ondemand.st fallbacks while using clean-stream for third-party hosts
   const shouldCleanProxy = (() => {
     if (bypassProxy || isDirectHls || !rawEmbedUrl || !rawEmbedUrl.startsWith('http')) return false;
     try {
@@ -437,40 +344,50 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
       : rawEmbedUrl
     : '';
 
-  const togglePlayPause = () => {
-    const v = videoRef.current;
-    if (!v) return;
-    if (v.paused) {
-      v.play().catch(() => {});
-    } else {
-      v.pause();
-    }
-  };
+  const playerServerOptions = useMemo<PlayerServerOption[]>(
+    () =>
+      streams.map((s, idx) => ({
+        id: String(idx + 1),
+        name: `Server ${idx + 1}`,
+        tag: s.isDirectHls
+          ? `${s.hd ? '1080p HD' : '720p HD'} • Custom Player`
+          : `${s.hd ? 'HD' : 'SD'} • Backup Player`,
+      })),
+    [streams]
+  );
 
-  const toggleMute = () => {
-    const v = videoRef.current;
-    if (!v) return;
-    v.muted = !v.muted;
-    if (!v.muted && v.volume === 0) v.volume = 1;
-    setIsMuted(v.muted);
-    setNeedsUnmuteTap(false);
-  };
+  const customPreResolvedSources = useMemo<StreamSourceOption[]>(() => {
+    if (!isDirectHls || !currentStream?.embedUrl) return [];
+    return [
+      {
+        id: currentStream.id || `sport-${selectedStreamIndex + 1}`,
+        label: currentStream.serverName || `Server ${selectedStreamIndex + 1}`,
+        quality: currentStream.hd ? '1080p' : '720p',
+        streamType: inferCustomStreamType(currentStream.embedUrl),
+        url: currentStream.embedUrl,
+      },
+    ];
+  }, [isDirectHls, currentStream?.id, currentStream?.serverName, currentStream?.hd, currentStream?.embedUrl, selectedStreamIndex]);
 
-  const toggleFullscreen = async () => {
-    const el = containerRef.current;
-    if (!el) return;
-    if (!document.fullscreenElement) {
-      await el.requestFullscreen?.().catch(() => {});
-    } else {
-      await document.exitFullscreen?.().catch(() => {});
-    }
-  };
+  const handleSelectServerById = useCallback(
+    (serverId: string) => {
+      const idx = Number(serverId) - 1;
+      if (!Number.isFinite(idx) || idx < 0 || idx >= streams.length) return;
+      failedIndicesRef.current.delete(idx);
+      setSelectedStreamIndex(idx);
+      setIsFeedMenuOpen(false);
+      setStreamTimedOut(false);
+      setLoading(!streams[idx]?.isDirectHls);
+      setIframeKey((k) => k + 1);
+    },
+    [streams]
+  );
 
   const modalContent = (
     <div
       ref={containerRef}
       data-mooflix-player="true"
-      className="fixed inset-0 z-[999999] w-full bg-black overflow-hidden flex flex-col items-center justify-between select-none"
+      className="fixed inset-0 z-[999999] w-full bg-black overflow-hidden flex flex-col select-none"
       style={{
         backgroundColor: '#000000',
         color: '#ffffff',
@@ -478,256 +395,198 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
       }}
       onClick={() => setIsFeedMenuOpen(false)}
     >
-      {/* Top Bar: Back & Server Only */}
-      <div
-        className="w-full z-40 flex items-center justify-between pointer-events-none transition-all duration-200 shrink-0 border-b border-white/10"
-        style={{
-          padding: 'max(8px, env(safe-area-inset-top, 8px)) max(8px, env(safe-area-inset-right, 8px)) 8px max(8px, env(safe-area-inset-left, 8px))',
-          background: 'linear-gradient(180deg, rgba(0,0,0,0.95) 0%, rgba(10,10,14,0.85) 100%)',
-        }}
-      >
-        <div className="flex items-center pointer-events-auto">
-          <button
-            type="button"
-            onClick={handleClose}
-            aria-label="Back to Sports"
-            className="px-2.5 py-1.5 rounded-lg bg-black/60 hover:bg-white/20 active:scale-95 text-white border border-white/20 flex items-center justify-center gap-1.5 text-xs font-bold transition-all cursor-pointer backdrop-blur-md shadow-md shrink-0"
+      <div className="relative flex-1 min-h-0 w-full bg-black overflow-hidden flex items-center justify-center">
+        {/* Floating iOS 27 Liquid Glass Back Button */}
+        <button
+          type="button"
+          onClick={handleClose}
+          aria-label="Back to Sports"
+          title="Back"
+          style={{
+            top: 'max(10px, env(safe-area-inset-top, 10px))',
+            left: 'max(10px, env(safe-area-inset-left, 10px))',
+          }}
+          className="absolute z-50 w-10 h-10 sm:h-11 sm:w-auto sm:px-4 rounded-2xl bg-white/[0.11] hover:bg-white/[0.2] active:scale-95 text-white border border-white/20 shadow-[0_8px_24px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.22)] flex items-center justify-center gap-1.5 text-xs font-semibold transition-all cursor-pointer backdrop-blur-2xl shrink-0 whitespace-nowrap"
+        >
+          <ArrowLeft size={16} />
+          <span className="hidden sm:inline">Back</span>
+        </button>
+
+        {/* Top-Right Server Selector ONLY when external iframe backup server is active */}
+        {!resolvingList && !isDirectHls && streams.length > 0 && (
+          <div
+            className="absolute z-50"
+            style={{
+              top: 'max(10px, env(safe-area-inset-top, 10px))',
+              right: 'max(12px, env(safe-area-inset-right, 12px))',
+            }}
           >
-            <ArrowLeft size={15} />
-            <span>Back</span>
-          </button>
-        </div>
-
-        {/* Right: Server Switcher */}
-        <div className="flex items-center pointer-events-auto shrink-0">
-          {streams.length > 0 && (
-            <div className="relative">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setIsFeedMenuOpen((prev) => !prev);
-                }}
-                className="cursor-pointer flex items-center gap-1 text-white rounded-lg font-bold transition-all shadow-md active:scale-95"
-                style={{
-                  backgroundColor: '#e50914',
-                  border: '1px solid rgba(255, 255, 255, 0.2)',
-                  padding: '5px 8px',
-                  fontSize: 'clamp(10px, 1.8vw, 12px)',
-                  boxShadow: '0 4px 12px rgba(229, 9, 20, 0.4)',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                <Tv size={12} />
-                <span>Server {selectedStreamIndex + 1}</span>
-                <span style={{ opacity: 0.9, fontWeight: 800 }}>
-                  (S{selectedStreamIndex + 1})
-                </span>
-              </button>
-
-              {isFeedMenuOpen && (
-                <div
-                  className="absolute top-[calc(100%+6px)] right-0 rounded-xl p-1.5 flex flex-col gap-1 z-50 shadow-2xl animate-in fade-in zoom-in-95 duration-150 max-h-[75vh] overflow-y-auto no-scrollbar"
-                  style={{
-                    backgroundColor: 'rgba(18, 18, 22, 0.97)',
-                    backdropFilter: 'blur(16px)',
-                    border: '1px solid rgba(255, 255, 255, 0.16)',
-                    minWidth: 'clamp(180px, 55vw, 230px)',
-                    boxShadow: '0 12px 35px rgba(0,0,0,0.95)',
-                  }}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-neutral-400 border-b border-white/10 mb-0.5">
-                    Select Server ({streams.length} Available • Fast HD)
-                  </div>
-                  {streams.map((s, idx) => {
-                    const isSelected = selectedStreamIndex === idx;
-                    return (
-                      <button
-                        key={s.id || idx}
-                        type="button"
-                        onClick={() => {
-                          failedIndicesRef.current.delete(idx);
-                          hadHlsPlaybackRef.current = false;
-                          setSelectedStreamIndex(idx);
-                          setIsFeedMenuOpen(false);
-                          setStreamTimedOut(false);
-                          setLoading(true);
-                          setIframeKey((k) => k + 1);
-                        }}
-                        className="text-left rounded-lg cursor-pointer transition-all flex items-center justify-between p-2 font-medium"
-                        style={{
-                          backgroundColor: isSelected ? '#e50914' : 'transparent',
-                          color: '#ffffff',
-                          fontSize: '11px',
-                          fontWeight: isSelected ? 700 : 500,
-                          border: 'none',
-                          outline: 'none',
-                        }}
-                      >
-                        <div className="flex flex-col truncate pr-2">
-                          <span className="font-bold truncate">
-                            {s.isDirectHls ? `Server ${idx + 1} (Ad-Free HD)` : `Server ${idx + 1}`}
-                          </span>
-                          <span className="text-[9px] opacity-75">
-                            {s.hd ? '1080p HD • Live Feed' : '720p HD • Live Feed'}
-                          </span>
-                        </div>
-                        <span
-                          className={`text-[9px] px-1.5 py-0.5 rounded font-mono font-bold shrink-0 ${
-                            isSelected ? 'bg-black/30 text-white' : 'bg-white/10 text-neutral-300'
-                          }`}
-                        >
-                          S{idx + 1}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Main Player Area */}
-      <div className="relative w-full flex-1 flex items-center justify-center overflow-hidden bg-black">
-        <div className="relative w-full aspect-video md:h-full md:aspect-auto max-h-full bg-black flex items-center justify-center">
-          {loading && (
-            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black gap-2 text-white pointer-events-none p-4">
-              <div className="w-8 h-8 sm:w-10 sm:h-10 border-3 border-white/20 border-t-[#e50914] rounded-full animate-spin" />
-              <div className="text-xs sm:text-sm font-semibold tracking-wide text-neutral-300 flex items-center gap-1.5 text-center">
-                <span>Connecting Server {selectedStreamIndex + 1}...</span>
-                <span className="w-1.5 h-1.5 rounded-full bg-[#e50914] animate-ping" />
-              </div>
-            </div>
-          )}
-
-          {streamTimedOut && (
-            <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/95 gap-3 text-white p-5 text-center">
-              <p className="text-sm sm:text-base font-bold text-white">
-                Server {selectedStreamIndex + 1} did not respond in time
-              </p>
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    failedIndicesRef.current = new Set();
-                    hadHlsPlaybackRef.current = false;
-                    setStreamTimedOut(false);
-                    setLoading(true);
-                    setIframeKey((k) => k + 1);
-                  }}
-                  className="px-3.5 py-2 rounded-lg bg-[#e50914] hover:bg-red-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <RefreshCw size={13} />
-                  <span>Retry Server</span>
-                </button>
-                {!isDirectHls && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      failedIndicesRef.current = new Set();
-                      setBypassProxy((prev) => !prev);
-                      setStreamTimedOut(false);
-                      setLoading(true);
-                      setIframeKey((k) => k + 1);
-                    }}
-                    className="px-3.5 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold cursor-pointer border border-white/20"
-                  >
-                    {bypassProxy ? 'Use Proxy Mode' : 'Try Direct Mode'}
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {isDirectHls ? (
-            <div className="relative w-full h-full bg-black flex items-center justify-center">
-              <video
-                ref={videoRef}
-                playsInline
-                autoPlay
-                className="w-full h-full object-contain bg-black"
-                onClick={togglePlayPause}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsFeedMenuOpen((prev) => !prev);
+              }}
+              aria-label="Select Server"
+              className="min-h-[40px] sm:min-h-[44px] px-3 sm:px-4 rounded-2xl bg-white/[0.11] hover:bg-white/[0.2] border border-white/20 shadow-[0_8px_24px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.22)] text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5 backdrop-blur-2xl transition cursor-pointer shrink-0 whitespace-nowrap active:scale-95"
+            >
+              <Server size={14} />
+              <span>Server {selectedStreamIndex + 1}</span>
+              <ChevronDown
+                size={14}
+                className={`transition-transform ${isFeedMenuOpen ? 'rotate-180' : ''}`}
               />
+            </button>
 
-              {needsUnmuteTap && !loading && (
-                <button
-                  type="button"
-                  onClick={toggleMute}
-                  className="absolute top-3 left-3 z-30 px-3 py-1.5 rounded-lg bg-black/80 hover:bg-black text-white border border-white/25 text-xs font-bold flex items-center gap-1.5 cursor-pointer backdrop-blur-md"
-                >
-                  <VolumeX size={14} />
-                  <span>Tap for Sound</span>
-                </button>
-              )}
-
-              <div className="absolute bottom-0 inset-x-0 z-30 px-3 sm:px-5 py-2.5 bg-gradient-to-t from-black/90 via-black/50 to-transparent flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2 sm:gap-3">
-                  <button
-                    type="button"
-                    onClick={togglePlayPause}
-                    aria-label={isPlaying ? 'Pause' : 'Play'}
-                    className="w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
-                  >
-                    {isPlaying ? <Pause size={15} /> : <Play size={15} />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={toggleMute}
-                    aria-label={isMuted ? 'Unmute' : 'Mute'}
-                    className="w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
-                  >
-                    {isMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
-                  </button>
-                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#e50914] text-white text-[10px] font-extrabold uppercase tracking-wider">
-                    <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-                    LIVE
-                  </span>
+            {isFeedMenuOpen && (
+              <div
+                className="absolute top-[calc(100%+8px)] right-0 w-64 max-w-[calc(100vw-24px)] max-h-[70vh] overflow-y-auto no-scrollbar rounded-2xl bg-[#0c0c12]/90 backdrop-blur-3xl border border-white/20 p-1.5 shadow-[0_24px_64px_rgba(0,0,0,0.85),inset_0_1px_1px_rgba(255,255,255,0.16)] z-50"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-white/60 border-b border-white/10 mb-1">
+                  Servers ({streams.length})
                 </div>
-
-                <button
-                  type="button"
-                  onClick={toggleFullscreen}
-                  aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
-                  className="w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
-                >
-                  {isFullscreen ? <Minimize size={15} /> : <Maximize size={15} />}
-                </button>
+                {streams.map((s, idx) => {
+                  const isSelected = selectedStreamIndex === idx;
+                  return (
+                    <button
+                      key={s.id || idx}
+                      type="button"
+                      data-server={String(idx + 1)}
+                      onClick={() => handleSelectServerById(String(idx + 1))}
+                      className={`w-full min-h-[40px] px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left transition cursor-pointer ${
+                        isSelected ? 'bg-white text-black font-semibold' : 'text-white hover:bg-white/15'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs sm:text-sm font-semibold truncate">
+                          Server {idx + 1}
+                        </div>
+                        <div className={`text-[10px] truncate ${isSelected ? 'text-black/70' : 'text-white/55'}`}>
+                          {s.isDirectHls
+                            ? `${s.hd ? '1080p HD' : '720p HD'} • Custom Player`
+                            : `${s.hd ? 'HD' : 'SD'} • Backup Player`}
+                        </div>
+                      </div>
+                      {isSelected && <Check size={14} className="shrink-0" />}
+                    </button>
+                  );
+                })}
               </div>
+            )}
+          </div>
+        )}
+
+        {/* Resolving initial sports streams list */}
+        {resolvingList ? (
+          <div className="w-full h-full flex flex-col items-center justify-center bg-black gap-3 text-white p-4">
+            <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-white/[0.12] backdrop-blur-2xl border border-white/25 shadow-[0_14px_40px_rgba(0,0,0,0.65),inset_0_1px_1px_rgba(255,255,255,0.28)] flex items-center justify-center">
+              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border-[2.5px] border-white/25 border-t-white animate-spin" />
             </div>
-          ) : cleanEmbedUrl ? (
-            <iframe
-              ref={iframeRef}
-              key={`sports-player-${selectedStreamIndex}-${iframeKey}-${bypassProxy ? 'direct' : 'proxy'}`}
-              src={cleanEmbedUrl}
-              title={`${match.title} - Server ${selectedStreamIndex + 1}`}
-              className="w-full h-full border-0 block bg-black"
-              style={{
-                width: '100%',
-                height: '100%',
-                border: 0,
-                outline: 'none',
-                display: 'block',
-              }}
-              onLoad={() => {
-                setLoading(false);
-                setStreamTimedOut(false);
-              }}
-              onError={() => advanceToNextServer()}
-              allowFullScreen
-              scrolling="no"
-              referrerPolicy="no-referrer-when-downgrade"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture; web-share"
-            />
-          ) : !loading && (
-            <div className="flex flex-col items-center justify-center h-full text-neutral-400 gap-2 p-6 text-center">
-              <p className="text-base font-bold text-white">Stream is preparing to broadcast live.</p>
-              <p className="text-xs text-neutral-500">{timeInfo.countdown}</p>
-            </div>
-          )}
-        </div>
+            <span className="text-xs sm:text-sm font-medium text-white/80 tracking-wide">
+              Loading live stream...
+            </span>
+          </div>
+        ) : isDirectHls ? (
+          <CustomHlsPlayer
+            tmdbId={`sport-${match.id}`}
+            title={match.title}
+            mediaType="movie"
+            preResolvedSources={customPreResolvedSources}
+            isLiveStream={!isVodMatch}
+            leftClearanceClass="pl-[62px] sm:pl-[104px]"
+            rightClearanceClass="pr-3 sm:pr-5"
+            serverOptions={playerServerOptions}
+            activeServerId={String(selectedStreamIndex + 1)}
+            onServerSelect={handleSelectServerById}
+            onStreamReady={() => {
+              setLoading(false);
+              setStreamTimedOut(false);
+            }}
+          />
+        ) : (
+          <div className="relative w-full h-full bg-black flex items-center justify-center">
+            {loading && (
+              <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/90 gap-3 text-white pointer-events-none p-4">
+                <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-white/[0.12] backdrop-blur-2xl border border-white/25 shadow-[0_14px_40px_rgba(0,0,0,0.65),inset_0_1px_1px_rgba(255,255,255,0.28)] flex items-center justify-center">
+                  <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border-[2.5px] border-white/25 border-t-white animate-spin" />
+                </div>
+                <span className="text-xs sm:text-sm font-medium text-white/80 tracking-wide text-center">
+                  Connecting Server {selectedStreamIndex + 1}...
+                </span>
+              </div>
+            )}
+
+            {streamTimedOut && (
+              <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/90 backdrop-blur-2xl gap-4 text-white p-6 text-center">
+                <div className="max-w-md rounded-3xl bg-[#0e0e16]/85 border border-white/20 p-6 space-y-4">
+                  <p className="text-sm sm:text-base font-semibold text-white">
+                    Server {selectedStreamIndex + 1} did not respond in time
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        failedIndicesRef.current = new Set();
+                        setStreamTimedOut(false);
+                        setLoading(true);
+                        setIframeKey((k) => k + 1);
+                      }}
+                      className="min-h-[40px] px-4 py-2 rounded-2xl bg-white text-black hover:bg-white/90 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw size={13} />
+                      <span>Retry Server</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        failedIndicesRef.current = new Set();
+                        setBypassProxy((prev) => !prev);
+                        setStreamTimedOut(false);
+                        setLoading(true);
+                        setIframeKey((k) => k + 1);
+                      }}
+                      className="min-h-[40px] px-4 py-2 rounded-2xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold cursor-pointer border border-white/20"
+                    >
+                      {bypassProxy ? 'Use Proxy Mode' : 'Try Direct Mode'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {cleanEmbedUrl ? (
+              <iframe
+                ref={iframeRef}
+                key={`sports-player-${selectedStreamIndex}-${iframeKey}-${bypassProxy ? 'direct' : 'proxy'}`}
+                src={cleanEmbedUrl}
+                title={`${match.title} - Server ${selectedStreamIndex + 1}`}
+                className="w-full h-full border-0 block bg-black"
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  border: 0,
+                  outline: 'none',
+                  display: 'block',
+                }}
+                onLoad={() => {
+                  setLoading(false);
+                  setStreamTimedOut(false);
+                }}
+                onError={() => advanceToNextServer()}
+                allowFullScreen
+                scrolling="no"
+                referrerPolicy="no-referrer-when-downgrade"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture; web-share"
+              />
+            ) : (
+              <div className="flex flex-col items-center justify-center h-full text-neutral-400 gap-2 p-6 text-center">
+                <p className="text-base font-bold text-white">Stream is preparing to broadcast live.</p>
+                <p className="text-xs text-neutral-500">{timeInfo.countdown}</p>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

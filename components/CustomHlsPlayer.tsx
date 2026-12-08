@@ -50,6 +50,8 @@ export interface CustomHlsPlayerProps {
   mediaType: 'movie' | 'tv';
   season?: number;
   episode?: number;
+  preResolvedSources?: StreamSourceOption[];
+  isLiveStream?: boolean;
   leftClearanceClass?: string;
   rightClearanceClass?: string;
   serverOptions?: PlayerServerOption[];
@@ -88,7 +90,7 @@ interface SeasonOption {
   episodeCount: number;
 }
 
-interface StreamSourceOption {
+export interface StreamSourceOption {
   id?: string;
   label: string;
   quality?: string;
@@ -270,6 +272,8 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   mediaType,
   season = 1,
   episode = 1,
+  preResolvedSources,
+  isLiveStream = false,
   leftClearanceClass = 'pl-3 sm:pl-5',
   rightClearanceClass = 'pr-3 sm:pr-5',
   serverOptions,
@@ -280,6 +284,11 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   onStreamReady,
   onStreamUnavailable,
 }) => {
+  const hasPreResolvedSources = Array.isArray(preResolvedSources);
+  const preResolvedKey = hasPreResolvedSources
+    ? (preResolvedSources || []).map((s) => `${s.id || ''}:${s.url}`).join('|')
+    : '';
+  const activeServerLabel = serverOptions?.find((s) => s.id === activeServerId)?.name || 'Server 1';
   const playerRootRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
@@ -439,7 +448,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
   // Load TV seasons when Series is active
   useEffect(() => {
-    if (mediaType !== 'tv' || !tmdbId) return;
+    if (isLiveStream || hasPreResolvedSources || mediaType !== 'tv' || !tmdbId) return;
     let alive = true;
     fetchExtendedDetails(tmdbId, 'series')
       .then((details) => {
@@ -463,11 +472,11 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     return () => {
       alive = false;
     };
-  }, [mediaType, tmdbId]);
+  }, [isLiveStream, hasPreResolvedSources, mediaType, tmdbId]);
 
   // Load episodes when TV drawer opens or selected drawerSeason changes
   useEffect(() => {
-    if (mediaType !== 'tv' || !tmdbId || !isEpisodeDrawerOpen) return;
+    if (isLiveStream || hasPreResolvedSources || mediaType !== 'tv' || !tmdbId || !isEpisodeDrawerOpen) return;
     let alive = true;
     setLoadingEpisodes(true);
     fetchEpisodes(tmdbId, drawerSeason)
@@ -485,11 +494,11 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     return () => {
       alive = false;
     };
-  }, [mediaType, tmdbId, drawerSeason, isEpisodeDrawerOpen]);
+  }, [isLiveStream, hasPreResolvedSources, mediaType, tmdbId, drawerSeason, isEpisodeDrawerOpen]);
 
   // Fetch external subtitles in parallel (non-blocking)
   useEffect(() => {
-    if (!tmdbId) return;
+    if (isLiveStream || hasPreResolvedSources || !tmdbId) return;
     const controller = new AbortController();
     const params = new URLSearchParams({
       type: mediaType,
@@ -520,9 +529,9 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       .catch(() => {});
 
     return () => controller.abort();
-  }, [tmdbId, mediaType, season, episode]);
+  }, [isLiveStream, hasPreResolvedSources, tmdbId, mediaType, season, episode]);
 
-  // Reset per-title refs only when title/episode changes (preserved across mid-stream token refresh)
+  // Reset per-title refs only when title/episode/source list changes
   useEffect(() => {
     restoredResumeRef.current = false;
     switchResumeTimeRef.current = null;
@@ -533,10 +542,37 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     lastGoodTimeRef.current = 0;
     userManualStreamPickRef.current = false;
     lastSameStreamRefreshRef.current = 0;
-  }, [tmdbId, mediaType, season, episode]);
+  }, [tmdbId, mediaType, season, episode, preResolvedKey]);
 
-  // Resolve stream sources list once per title/episode/retry (with 1 automatic silent retry on transient failure)
+  // Resolve stream sources list once per title/episode/retry (or apply pre-resolved sports/direct sources)
   useEffect(() => {
+    if (hasPreResolvedSources) {
+      const list = (preResolvedSources || []).filter((s) => Boolean(s?.url));
+      setErrorMsg('');
+      setIsPlaying(false);
+      setCurrentTime(0);
+      setDuration(0);
+      setBufferedPercent(0);
+      setThumbnailsVttUrl(null);
+      setThumbnailCues([]);
+
+      if (list.length === 0) {
+        setStreamSources([]);
+        setActiveSourceIndex(0);
+        setStreamStatus('error');
+        setErrorMsg(`Content is unavailable on ${activeServerLabel} right now. Please switch to another server.`);
+        setIsBuffering(false);
+        return;
+      }
+
+      setStreamStatus('loading');
+      setIsBuffering(true);
+      sourcesResolvedAtRef.current = Date.now();
+      setStreamSources(list);
+      setActiveSourceIndex(0);
+      return;
+    }
+
     if (!tmdbId) {
       setStreamStatus('error');
       setErrorMsg('Stream ID missing for this title.');
@@ -630,7 +666,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       mounted = false;
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       controller.abort();
-      if (videoRef.current) {
+      if (videoRef.current && !isLiveStream && !hasPreResolvedSources) {
         saveResumeTime(
           mediaType,
           tmdbId,
@@ -641,7 +677,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         );
       }
     };
-  }, [tmdbId, mediaType, season, episode, retryCount]);
+  }, [tmdbId, mediaType, season, episode, retryCount, hasPreResolvedSources, preResolvedKey, isLiveStream]);
 
   // Attach HLS or direct MP4 player whenever the active resolved source changes
   useEffect(() => {
@@ -763,6 +799,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
     let sameStreamRefreshInFlight = false;
     const tryRefreshSameStreamUrl = async (): Promise<boolean> => {
+      if (hasPreResolvedSources) return false;
       if (!mounted || sameStreamRefreshInFlight) return false;
       const now = Date.now();
       if (now - lastSameStreamRefreshRef.current < 3 * 60 * 1000) return false;
@@ -855,7 +892,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         markReady();
         return;
       }
-      advanceOrFail('Stream timed out on Server 1. Please retry or select another stream.');
+      advanceOrFail(`Stream timed out on ${activeServerLabel}. Please retry or switch to another server.`);
     }, 25000);
 
     // Gentle in-place stall recovery: nudges HLS loader without refreshing or shifting servers
@@ -965,11 +1002,11 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
       const hls = new Hls({
         enableWorker: true,
-        lowLatencyMode: false,
+        lowLatencyMode: isLiveStream,
         startFragPrefetch: true,
-        backBufferLength: 60,
-        maxBufferLength: 35,
-        maxMaxBufferLength: 90,
+        backBufferLength: isLiveStream ? 30 : 60,
+        maxBufferLength: isLiveStream ? 24 : 35,
+        maxMaxBufferLength: isLiveStream ? 45 : 90,
         maxBufferHole: 0.5,
         highBufferWatchdogPeriod: 2,
         nudgeOffset: 0.2,
@@ -1177,7 +1214,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
   // Lazy frame-capture preview when hovering timeline on streams without a VTT sprite sheet
   useEffect(() => {
-    if (!hoverSeek) {
+    if (isLiveStream || !hoverSeek) {
       if (previewDebounceRef.current) {
         window.clearTimeout(previewDebounceRef.current);
         previewDebounceRef.current = null;
@@ -1355,6 +1392,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
   const seekBy = useCallback(
     (deltaSeconds: number) => {
+      if (isLiveStream) return;
       const v = videoRef.current;
       if (!v || !Number.isFinite(v.duration)) return;
       const next = Math.max(0, Math.min(v.duration, v.currentTime + deltaSeconds));
@@ -1365,7 +1403,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       skipTimerRef.current = window.setTimeout(() => setSkipFeedback(null), 650);
       revealControls();
     },
-    [revealControls]
+    [isLiveStream, revealControls]
   );
 
   const handleToggleMute = useCallback(() => {
@@ -1731,7 +1769,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     const side: 'left' | 'right' | null =
       x < width * 0.35 ? 'left' : x > width * 0.65 ? 'right' : null;
 
-    if (side && lastTapRef.current.side === side && now - lastTapRef.current.time < 320) {
+    if (!isLiveStream && side && lastTapRef.current.side === side && now - lastTapRef.current.time < 320) {
       e.preventDefault();
       seekBy(side === 'left' ? -10 : 10);
       lastTapRef.current = { time: 0, side: null };
@@ -1792,6 +1830,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         className={`w-full h-full bg-black ${SCALE_MODE_META[scaleMode].className}`}
         onLoadedMetadata={(e) => {
           const v = e.currentTarget;
+          if (isLiveStream) return;
           if (Number.isFinite(v.duration) && v.duration > 0) {
             setDuration(v.duration);
           }
@@ -1803,7 +1842,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
             restoredResumeRef.current = true;
             return;
           }
-          if (!restoredResumeRef.current) {
+          if (!restoredResumeRef.current && !hasPreResolvedSources) {
             restoredResumeRef.current = true;
             const saved = readSavedResumeTime(mediaType, tmdbId, season, episode);
             if (saved >= 5 && (!v.duration || saved < v.duration * 0.95)) {
@@ -1818,7 +1857,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           const v = e.currentTarget;
           const t = v.currentTime;
           const d = v.duration;
-          if (!isScrubbingRef.current) {
+          if (!isScrubbingRef.current && !isLiveStream) {
             setCurrentTime(t);
           }
           if (Number.isFinite(t) && t > 2) {
@@ -1829,7 +1868,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
               fatalMediaRecoveriesRef.current = 0;
             }
           }
-          if (Number.isFinite(d) && d > 0) {
+          if (!isLiveStream && Number.isFinite(d) && d > 0) {
             setDuration(d);
             try {
               if (v.buffered.length > 0) {
@@ -1843,7 +1882,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
             }
 
             const now = Date.now();
-            if (now - lastSavedClockRef.current >= 4000) {
+            if (!hasPreResolvedSources && now - lastSavedClockRef.current >= 4000) {
               lastSavedClockRef.current = now;
               saveResumeTime(mediaType, tmdbId, season, episode, t, d);
             }
@@ -1865,6 +1904,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         }}
         onPause={(e) => {
           setIsPlaying(false);
+          if (isLiveStream || hasPreResolvedSources) return;
           const v = e.currentTarget;
           saveResumeTime(mediaType, tmdbId, season, episode, v.currentTime, v.duration);
           if (onProgressUpdate && Number.isFinite(v.duration) && v.duration > 0) {
@@ -1889,6 +1929,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         onEnded={(e) => {
           setIsPlaying(false);
           setIsBuffering(false);
+          if (isLiveStream || hasPreResolvedSources) return;
           const v = e.currentTarget;
           saveResumeTime(mediaType, tmdbId, season, episode, v.duration || v.currentTime, v.duration);
           onProgressUpdate?.(season, episode, 100);
@@ -1933,10 +1974,10 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           <div className="max-w-md rounded-3xl bg-[#0e0e16]/85 backdrop-blur-3xl border border-white/20 shadow-[0_24px_64px_rgba(0,0,0,0.85),inset_0_1px_1px_rgba(255,255,255,0.16)] p-6 space-y-4">
             <div className="space-y-2">
               <h3 className="text-base sm:text-lg font-semibold text-white">
-                Content unavailable on Server 1
+                Content unavailable on {activeServerLabel}
               </h3>
               <p className="text-xs sm:text-sm text-white/75 leading-relaxed">
-                {errorMsg || 'This title is not available on Server 1 right now. Please switch to Server 2 or Server 3 to watch.'}
+                {errorMsg || `This title is not available on ${activeServerLabel} right now. Please switch to another server to watch.`}
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
@@ -1945,14 +1986,21 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                 onClick={() => {
                   userManualStreamPickRef.current = false;
                   setRetryCount((c) => c + 1);
+                  if (hasPreResolvedSources) {
+                    setStreamStatus('loading');
+                    setErrorMsg('');
+                    setIsBuffering(true);
+                    setActiveSourceIndex(0);
+                  }
                 }}
                 className="min-h-[42px] px-4 py-2 rounded-2xl bg-white text-black hover:bg-white/90 active:scale-95 text-xs sm:text-sm font-semibold flex items-center gap-2 transition cursor-pointer whitespace-nowrap shadow-lg"
               >
                 <RefreshCw size={15} />
-                <span>Retry Server 1</span>
+                <span>Retry {activeServerLabel}</span>
               </button>
               {serverOptions
                 ?.filter((srv) => srv.id !== activeServerId)
+                .slice(0, 4)
                 .map((srv) => (
                   <button
                     key={srv.id}
@@ -1967,7 +2015,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
             </div>
             {streamSources.length > 1 && (
               <div className="pt-2 border-t border-white/10">
-                <p className="text-[11px] text-white/55 mb-2">Or choose another Server 1 stream:</p>
+                <p className="text-[11px] text-white/55 mb-2">Or choose another {activeServerLabel} stream:</p>
                 <div className="flex flex-wrap items-center justify-center gap-1.5">
                   {streamSources.map((src, idx) => (
                     <button
@@ -2103,8 +2151,8 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
               </button>
             )}
 
-            {/* Dedicated Server 1 Stream / Mirror Switcher Button */}
-            {activeServerId === '1' && streamSources.length > 0 && (
+            {/* Dedicated Stream / Mirror Switcher Button */}
+            {(!hasPreResolvedSources ? activeServerId === '1' && streamSources.length > 0 : streamSources.length > 1) && (
               <div className="relative">
                 <button
                   type="button"
@@ -2127,7 +2175,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                 {activeMenu === 'streams' && (
                   <div className="absolute top-[calc(100%+8px)] right-0 w-56 sm:w-64 max-w-[calc(100vw_-_24px)] max-h-[min(48vh,calc(100vh_-_185px))] overflow-y-auto rounded-2xl bg-[#0c0c14]/90 backdrop-blur-3xl border border-white/20 p-1.5 shadow-[0_24px_64px_rgba(0,0,0,0.85),inset_0_1px_1px_rgba(255,255,255,0.16)] z-50">
                     <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-white/60 border-b border-white/10 mb-1">
-                      Server 1 Streams ({streamSources.length})
+                      {activeServerLabel} Streams ({streamSources.length})
                     </div>
                     {streamSources.map((src, idx) => {
                       const active = idx === activeSourceIndex;
@@ -2230,17 +2278,19 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
               controlsVisible ? 'pointer-events-auto' : 'pointer-events-none'
             }`}
           >
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                seekBy(-10);
-              }}
-              aria-label="Rewind 10 seconds"
-              className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-white/[0.12] hover:bg-white/[0.22] border border-white/25 backdrop-blur-2xl shadow-[0_10px_30px_rgba(0,0,0,0.5),inset_0_1px_1px_rgba(255,255,255,0.28)] text-white flex items-center justify-center transition active:scale-95 cursor-pointer"
-            >
-              <RotateCcw size={20} />
-            </button>
+            {!isLiveStream && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  seekBy(-10);
+                }}
+                aria-label="Rewind 10 seconds"
+                className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-white/[0.12] hover:bg-white/[0.22] border border-white/25 backdrop-blur-2xl shadow-[0_10px_30px_rgba(0,0,0,0.5),inset_0_1px_1px_rgba(255,255,255,0.28)] text-white flex items-center justify-center transition active:scale-95 cursor-pointer"
+              >
+                <RotateCcw size={20} />
+              </button>
+            )}
 
             {isPlayLoading ? (
               <div className="w-16 h-16 sm:w-20 sm:h-20 pointer-events-none" aria-hidden="true" />
@@ -2258,17 +2308,19 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                seekBy(10);
-              }}
-              aria-label="Forward 10 seconds"
-              className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-white/[0.12] hover:bg-white/[0.22] border border-white/25 backdrop-blur-2xl shadow-[0_10px_30px_rgba(0,0,0,0.5),inset_0_1px_1px_rgba(255,255,255,0.28)] text-white flex items-center justify-center transition active:scale-95 cursor-pointer"
-            >
-              <RotateCw size={20} />
-            </button>
+            {!isLiveStream && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  seekBy(10);
+                }}
+                aria-label="Forward 10 seconds"
+                className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-white/[0.12] hover:bg-white/[0.22] border border-white/25 backdrop-blur-2xl shadow-[0_10px_30px_rgba(0,0,0,0.5),inset_0_1px_1px_rgba(255,255,255,0.28)] text-white flex items-center justify-center transition active:scale-95 cursor-pointer"
+              >
+                <RotateCw size={20} />
+              </button>
+            )}
           </div>
         ) : (
           <div />
@@ -2323,107 +2375,123 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
             {/* Floating iOS 27 Liquid Glass Dock */}
             <div className="rounded-2xl sm:rounded-3xl bg-[#0b0b12]/72 backdrop-blur-2xl border border-white/[0.18] shadow-[0_16px_48px_rgba(0,0,0,0.75),inset_0_1px_1px_rgba(255,255,255,0.2)] px-2.5 sm:px-4 pt-2 pb-1.5 sm:py-2.5 flex flex-col gap-1 sm:gap-1.5">
-              {/* Mobile-only clean timecode row */}
-              <div className="flex sm:hidden items-center justify-between px-1 text-[11px] font-medium text-white/90 tabular-nums whitespace-nowrap">
-                <div>
-                  <span>{formatClock(currentTime)}</span>
-                  <span className="text-white/55 mx-1">/</span>
-                  <span className="text-white/75">{formatClock(duration)}</span>
+              {isLiveStream ? (
+                <div className="flex items-center justify-between gap-2 px-1 py-1 border-b border-white/12 mb-0.5">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-white whitespace-nowrap">
+                    <span className="w-2 h-2 rounded-full bg-[#e50914] animate-pulse shrink-0" />
+                    <span className="tracking-wide uppercase">Live Broadcast</span>
+                  </div>
+                  {streamSources[activeSourceIndex]?.label && (
+                    <span className="text-[11px] text-white/65 truncate max-w-[180px]">
+                      {streamSources[activeSourceIndex].label}
+                    </span>
+                  )}
                 </div>
-                {streamSources[activeSourceIndex]?.label && (
-                  <span className="text-[10px] text-white/60 truncate max-w-[150px]">
-                    {streamSources[activeSourceIndex].label}
-                  </span>
-                )}
-              </div>
-
-              {/* Interactive Liquid Glass Scrubber Bar with Visual Frame Preview */}
-              <div
-                ref={progressBarRef}
-                onPointerDown={handleBarPointerDown}
-                onPointerMove={handleBarPointerMove}
-                onPointerUp={handleBarPointerUp}
-                onPointerLeave={() => setHoverSeek(null)}
-                className="group relative w-full h-5 sm:h-6 flex items-center cursor-pointer touch-none"
-              >
-                {hoverSeek && activeMenu === 'none' && (() => {
-                  const matchedCue = thumbnailCues.find(
-                    (c) => hoverSeek.time >= c.start && hoverSeek.time <= c.end
-                  );
-                  return (
-                    <div
-                      className="absolute bottom-[calc(100%+12px)] -translate-x-1/2 w-[152px] sm:w-[164px] rounded-2xl overflow-hidden bg-[#0c0c14]/92 backdrop-blur-2xl border border-white/25 shadow-[0_16px_40px_rgba(0,0,0,0.85)] pointer-events-none z-40"
-                      style={{ left: `clamp(82px, ${hoverSeek.leftPct}%, calc(100% - 82px))` }}
-                    >
-                      <div className="relative w-full h-[86px] sm:h-[92px] bg-neutral-900 overflow-hidden flex items-center justify-center">
-                        {matchedCue ? (
-                          matchedCue.w && matchedCue.h ? (
-                            <div
-                              className="relative overflow-hidden"
-                              style={{
-                                width: `${matchedCue.w}px`,
-                                height: `${matchedCue.h}px`,
-                                transform: `scale(${164 / matchedCue.w}, ${92 / matchedCue.h})`,
-                                transformOrigin: 'top left',
-                              }}
-                            >
-                              <img
-                                src={matchedCue.url}
-                                alt="Preview frame"
-                                referrerPolicy="no-referrer"
-                                style={{
-                                  maxWidth: 'none',
-                                  width: 'auto',
-                                  height: 'auto',
-                                  transform: `translate(-${matchedCue.x || 0}px, -${matchedCue.y || 0}px)`,
-                                }}
-                              />
-                            </div>
-                          ) : (
-                            <img
-                              src={matchedCue.url}
-                              alt="Preview frame"
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover"
-                            />
-                          )
-                        ) : previewThumbUrl ? (
-                          <img
-                            src={previewThumbUrl}
-                            alt="Preview frame"
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <div className="w-full h-full bg-gradient-to-br from-neutral-800 via-neutral-900 to-black flex items-center justify-center">
-                            <Play size={18} className="text-white/40" />
-                          </div>
-                        )}
-                      </div>
-                      <div className="py-1 text-center text-[11px] font-semibold text-white tabular-nums bg-black/75 border-t border-white/10">
-                        {formatClock(hoverSeek.time)}
-                      </div>
+              ) : (
+                <>
+                  {/* Mobile-only clean timecode row */}
+                  <div className="flex sm:hidden items-center justify-between px-1 text-[11px] font-medium text-white/90 tabular-nums whitespace-nowrap">
+                    <div>
+                      <span>{formatClock(currentTime)}</span>
+                      <span className="text-white/55 mx-1">/</span>
+                      <span className="text-white/75">{formatClock(duration)}</span>
                     </div>
-                  );
-                })()}
-                <div className="relative w-full h-1.5 group-hover:h-2 transition-all rounded-full bg-white/20 overflow-hidden">
+                    {streamSources[activeSourceIndex]?.label && (
+                      <span className="text-[10px] text-white/60 truncate max-w-[150px]">
+                        {streamSources[activeSourceIndex].label}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Interactive Liquid Glass Scrubber Bar with Visual Frame Preview */}
                   <div
-                    className="absolute inset-y-0 left-0 bg-white/35 rounded-full"
-                    style={{ width: `${bufferedPercent}%` }}
-                  />
-                  <div
-                    className="absolute inset-y-0 left-0 bg-white rounded-full shadow-[0_0_10px_rgba(255,255,255,0.6)]"
-                    style={{ width: `${playedPercent}%` }}
-                  />
-                </div>
-                <div
-                  className="absolute w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full bg-white shadow-[0_0_12px_rgba(255,255,255,0.75)] -translate-x-1/2 pointer-events-none transition-transform group-hover:scale-110"
-                  style={{ left: `${playedPercent}%` }}
-                />
-              </div>
+                    ref={progressBarRef}
+                    onPointerDown={handleBarPointerDown}
+                    onPointerMove={handleBarPointerMove}
+                    onPointerUp={handleBarPointerUp}
+                    onPointerLeave={() => setHoverSeek(null)}
+                    className="group relative w-full h-5 sm:h-6 flex items-center cursor-pointer touch-none"
+                  >
+                    {hoverSeek && activeMenu === 'none' && (() => {
+                      const matchedCue = thumbnailCues.find(
+                        (c) => hoverSeek.time >= c.start && hoverSeek.time <= c.end
+                      );
+                      return (
+                        <div
+                          className="absolute bottom-[calc(100%+12px)] -translate-x-1/2 w-[152px] sm:w-[164px] rounded-2xl overflow-hidden bg-[#0c0c14]/92 backdrop-blur-2xl border border-white/25 shadow-[0_16px_40px_rgba(0,0,0,0.85)] pointer-events-none z-40"
+                          style={{ left: `clamp(82px, ${hoverSeek.leftPct}%, calc(100% - 82px))` }}
+                        >
+                          <div className="relative w-full h-[86px] sm:h-[92px] bg-neutral-900 overflow-hidden flex items-center justify-center">
+                            {matchedCue ? (
+                              matchedCue.w && matchedCue.h ? (
+                                <div
+                                  className="relative overflow-hidden"
+                                  style={{
+                                    width: `${matchedCue.w}px`,
+                                    height: `${matchedCue.h}px`,
+                                    transform: `scale(${164 / matchedCue.w}, ${92 / matchedCue.h})`,
+                                    transformOrigin: 'top left',
+                                  }}
+                                >
+                                  <img
+                                    src={matchedCue.url}
+                                    alt="Preview frame"
+                                    referrerPolicy="no-referrer"
+                                    style={{
+                                      maxWidth: 'none',
+                                      width: 'auto',
+                                      height: 'auto',
+                                      transform: `translate(-${matchedCue.x || 0}px, -${matchedCue.y || 0}px)`,
+                                    }}
+                                  />
+                                </div>
+                              ) : (
+                                <img
+                                  src={matchedCue.url}
+                                  alt="Preview frame"
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                              )
+                            ) : previewThumbUrl ? (
+                              <img
+                                src={previewThumbUrl}
+                                alt="Preview frame"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="w-full h-full bg-gradient-to-br from-neutral-800 via-neutral-900 to-black flex items-center justify-center">
+                                <Play size={18} className="text-white/40" />
+                              </div>
+                            )}
+                          </div>
+                          <div className="py-1 text-center text-[11px] font-semibold text-white tabular-nums bg-black/75 border-t border-white/10">
+                            {formatClock(hoverSeek.time)}
+                          </div>
+                        </div>
+                      );
+                    })()}
+                    <div className="relative w-full h-1.5 group-hover:h-2 transition-all rounded-full bg-white/20 overflow-hidden">
+                      <div
+                        className="absolute inset-y-0 left-0 bg-white/35 rounded-full"
+                        style={{ width: `${bufferedPercent}%` }}
+                      />
+                      <div
+                        className="absolute inset-y-0 left-0 bg-white rounded-full shadow-[0_0_10px_rgba(255,255,255,0.6)]"
+                        style={{ width: `${playedPercent}%` }}
+                      />
+                    </div>
+                    <div
+                      className="absolute w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full bg-white shadow-[0_0_12px_rgba(255,255,255,0.75)] -translate-x-1/2 pointer-events-none transition-transform group-hover:scale-110"
+                      style={{ left: `${playedPercent}%` }}
+                    />
+                  </div>
+                </>
+              )}
 
               {/* Control Buttons Row */}
               <div className="flex items-center justify-between gap-1 sm:gap-2">
-                {/* Left Cluster: Play, Volume (+ desktop slider), Tabular Timecode */}
+                {/* Left Cluster: Play, Volume (+ desktop slider), Tabular Timecode or LIVE */}
                 <div className="flex items-center gap-0.5 sm:gap-1.5 min-w-0">
                   <button
                     type="button"
@@ -2462,12 +2530,19 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                     />
                   </div>
 
-                  {/* Desktop & Tablet Tabular Timecode */}
-                  <div className="hidden sm:flex items-center text-xs sm:text-sm font-medium text-white tabular-nums whitespace-nowrap pl-1">
-                    <span>{formatClock(currentTime)}</span>
-                    <span className="text-white/60 mx-1">/</span>
-                    <span className="text-white/75">{formatClock(duration)}</span>
-                  </div>
+                  {/* Desktop & Tablet Tabular Timecode OR Live Indicator */}
+                  {isLiveStream ? (
+                    <span className="hidden sm:inline-flex items-center gap-1.5 pl-1.5 text-xs font-semibold uppercase tracking-wider text-white/90 whitespace-nowrap">
+                      <span className="w-2 h-2 rounded-full bg-[#e50914] animate-pulse" />
+                      <span>LIVE</span>
+                    </span>
+                  ) : (
+                    <div className="hidden sm:flex items-center text-xs sm:text-sm font-medium text-white tabular-nums whitespace-nowrap pl-1">
+                      <span>{formatClock(currentTime)}</span>
+                      <span className="text-white/60 mx-1">/</span>
+                      <span className="text-white/75">{formatClock(duration)}</span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Right Cluster: Audio, CC, Speed, Quality, Fit/Crop/Stretch icon, PiP, Fullscreen */}
@@ -2504,19 +2579,21 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                     <span className="hidden md:inline">CC</span>
                   </button>
 
-                  {/* Speed Selector (right next to Video Quality) */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHoverSeek(null);
-                      setActiveMenu((m) => (m === 'speed' ? 'none' : 'speed'));
-                    }}
-                    aria-label="Playback speed"
-                    className="min-w-[40px] min-h-[36px] sm:min-h-[44px] px-1.5 sm:px-2.5 rounded-xl text-white hover:bg-white/[0.14] flex items-center justify-center gap-1 text-[11px] sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <Gauge size={16} />
-                    <span className="tabular-nums">{playbackRate}x</span>
-                  </button>
+                  {/* Speed Selector (VOD only; hidden on live sports) */}
+                  {!isLiveStream && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHoverSeek(null);
+                        setActiveMenu((m) => (m === 'speed' ? 'none' : 'speed'));
+                      }}
+                      aria-label="Playback speed"
+                      className="min-w-[40px] min-h-[36px] sm:min-h-[44px] px-1.5 sm:px-2.5 rounded-xl text-white hover:bg-white/[0.14] flex items-center justify-center gap-1 text-[11px] sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Gauge size={16} />
+                      <span className="tabular-nums">{playbackRate}x</span>
+                    </button>
+                  )}
 
                   {/* Video Quality Selector (shows live adaptive Auto resolution on desktop/tablet) */}
                   <button

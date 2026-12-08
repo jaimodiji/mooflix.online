@@ -507,37 +507,46 @@ async function handleSportsHls(req: Request, url: URL): Promise<Response> {
 
   try {
     const ua = sanitizeSportsUa(req.headers.get("user-agent") || undefined);
-    const embedUrl = `https://ondemand.st/embed/?id=${encodeURIComponent(rawId)}`;
-    const htmlRes = await fetchWithTimeout(
-      embedUrl,
-      { headers: { "User-Agent": ua, Accept: "text/html,application/xhtml+xml,*/*;q=0.8" }, redirect: "follow" },
-      5500
-    );
-    if (!htmlRes.ok) {
-      return jsonResponse({ success: false, streams: [] });
+    let data: any = null;
+    let activeOrigin = "https://ondemand.st";
+
+    for (const origin of ["https://ondemand.st", "https://damitv.st"]) {
+      const embedUrl = `${origin}/embed/?id=${encodeURIComponent(rawId)}`;
+      const htmlRes = await fetchWithTimeout(
+        embedUrl,
+        { headers: { "User-Agent": ua, Accept: "text/html,application/xhtml+xml,*/*;q=0.8" }, redirect: "follow" },
+        5500
+      ).catch(() => null);
+      if (!htmlRes || !htmlRes.ok) continue;
+      const html = await htmlRes.text();
+      const dtk = html.match(/name=["']dtk["']\s+content=["']([^"']+)["']/i)?.[1];
+      if (!dtk) continue;
+
+      const extractRes = await fetchWithTimeout(
+        `${origin}/papi/extract-url/${encodeURIComponent(rawId)}?dtk=${encodeURIComponent(dtk)}`,
+        {
+          headers: {
+            "User-Agent": ua,
+            Referer: embedUrl,
+            Accept: "application/json",
+          },
+          redirect: "follow",
+        },
+        5500
+      ).catch(() => null);
+      if (!extractRes || !extractRes.ok) continue;
+      const parsed = await extractRes.json().catch(() => null);
+      if (parsed) {
+        data = parsed;
+        activeOrigin = origin;
+        break;
+      }
     }
-    const html = await htmlRes.text();
-    const dtk = html.match(/name=["']dtk["']\s+content=["']([^"']+)["']/i)?.[1];
-    if (!dtk) {
+
+    if (!data) {
       return jsonResponse({ success: false, streams: [] });
     }
 
-    const extractRes = await fetchWithTimeout(
-      `https://ondemand.st/papi/extract-url/${encodeURIComponent(rawId)}?dtk=${encodeURIComponent(dtk)}`,
-      {
-        headers: {
-          "User-Agent": ua,
-          Referer: embedUrl,
-          Accept: "application/json",
-        },
-        redirect: "follow",
-      },
-      5500
-    );
-    if (!extractRes.ok) {
-      return jsonResponse({ success: false, streams: [] });
-    }
-    const data: any = await extractRes.json();
     const hlsFeeds: Array<{ id: string; label: string; url: string; hd: boolean }> = [];
     const seen = new Set<string>();
     const addHls = (rawUrl: unknown, label: string, hd = true) => {
@@ -548,7 +557,7 @@ async function handleSportsHls(req: Request, url: URL): Promise<Response> {
       hlsFeeds.push({
         id: `sports-hls-${hlsFeeds.length + 1}`,
         label,
-        url: `/api/stream-proxy?url=${encodeURIComponent(clean)}&ref=${encodeURIComponent("https://ondemand.st/")}`,
+        url: `/api/stream-proxy?url=${encodeURIComponent(clean)}&ref=${encodeURIComponent(`${activeOrigin}/`)}`,
         hd,
       });
     };
@@ -578,6 +587,12 @@ async function handleSportsHls(req: Request, url: URL): Promise<Response> {
       }
       if (isSafeExternalHttpUrl(rawEmbed)) {
         fallbackEmbedUrl = rawEmbed;
+        if (
+          /\.(m3u8|mp4|m4v|webm)(\?|$)/i.test(rawEmbed) &&
+          !/messi\.damitv\.st\/c\//i.test(rawEmbed)
+        ) {
+          addHls(rawEmbed, "Direct Stream", true);
+        }
       }
     }
 

@@ -112,6 +112,7 @@ export interface SportCategory {
 
 export interface LiveSportsChannel {
   id: string;
+  ondemandStreamId?: string;
   name: string;
   code: string;
   category: string;
@@ -755,6 +756,7 @@ export async function fetchLiveSportsChannels(forceRefresh = false): Promise<Liv
       if (!channelMap.has(chId)) {
         channelMap.set(chId, {
           id: chId,
+          ondemandStreamId: stream.id,
           name: chName,
           code: chName.slice(0, 8).toUpperCase(),
           category: inferChannelCategory(chName),
@@ -764,6 +766,11 @@ export async function fetchLiveSportsChannels(forceRefresh = false): Promise<Liv
           viewers: Math.max(14500, (stream.viewers || 12) * 420),
           sources: [],
         });
+      } else {
+        const existingCh = channelMap.get(chId);
+        if (existingCh && !existingCh.ondemandStreamId && stream.id) {
+          existingCh.ondemandStreamId = stream.id;
+        }
       }
 
       const rawSources = [...(stream.sources || [])].sort((a, b) => {
@@ -799,6 +806,7 @@ export async function fetchLiveSportsChannels(forceRefresh = false): Promise<Liv
         if (!channelMap.has(chId)) {
           channelMap.set(chId, {
             id: chId,
+            ondemandStreamId: stream.id,
             name: chName,
             code: chName.slice(0, 8).toUpperCase(),
             category: inferChannelCategory(chName),

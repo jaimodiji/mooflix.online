@@ -290,6 +290,7 @@ export const SportsView: React.FC<SportsViewProps> = ({
       viewers: ch.viewers,
       league: '24/7 Live Channel',
       venue: 'Server 1',
+      rawOnDemandStream: ch.ondemandStreamId ? ({ id: ch.ondemandStreamId } as any) : undefined,
       _streamSources: ch.sources.map((s, idx) => ({
         ...s,
         streamNo: idx + 1,
