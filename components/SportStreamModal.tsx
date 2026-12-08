@@ -396,17 +396,17 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
       onClick={() => setIsFeedMenuOpen(false)}
     >
       <div className="relative flex-1 min-h-0 w-full bg-black overflow-hidden flex items-center justify-center">
-        {/* Floating iOS 27 Liquid Glass Back Button */}
+        {/* Floating Compact Borderless Back Button */}
         <button
           type="button"
           onClick={handleClose}
           aria-label="Back to Sports"
           title="Back"
           style={{
-            top: 'max(10px, env(safe-area-inset-top, 10px))',
-            left: 'max(10px, env(safe-area-inset-left, 10px))',
+            top: 'max(8px, env(safe-area-inset-top, 8px))',
+            left: 'max(8px, env(safe-area-inset-left, 8px))',
           }}
-          className="absolute z-50 w-10 h-10 sm:h-11 sm:w-auto sm:px-4 rounded-2xl bg-white/[0.11] hover:bg-white/[0.2] active:scale-95 text-white border border-white/20 shadow-[0_8px_24px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.22)] flex items-center justify-center gap-1.5 text-xs font-semibold transition-all cursor-pointer backdrop-blur-2xl shrink-0 whitespace-nowrap"
+          className="absolute z-50 w-8 h-8 sm:h-8 sm:w-auto sm:px-2.5 rounded-lg bg-transparent hover:bg-white/15 active:scale-95 text-white flex items-center justify-center gap-1.5 text-[11px] sm:text-xs font-medium transition cursor-pointer shrink-0 whitespace-nowrap drop-shadow"
         >
           <ArrowLeft size={16} />
           <span className="hidden sm:inline">Back</span>
@@ -417,8 +417,8 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
           <div
             className="absolute z-50"
             style={{
-              top: 'max(10px, env(safe-area-inset-top, 10px))',
-              right: 'max(12px, env(safe-area-inset-right, 12px))',
+              top: 'max(8px, env(safe-area-inset-top, 8px))',
+              right: 'max(10px, env(safe-area-inset-right, 10px))',
             }}
           >
             <button
@@ -428,22 +428,22 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
                 setIsFeedMenuOpen((prev) => !prev);
               }}
               aria-label="Select Server"
-              className="min-h-[40px] sm:min-h-[44px] px-3 sm:px-4 rounded-2xl bg-white/[0.11] hover:bg-white/[0.2] border border-white/20 shadow-[0_8px_24px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.22)] text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5 backdrop-blur-2xl transition cursor-pointer shrink-0 whitespace-nowrap active:scale-95"
+              className="h-8 px-2.5 rounded-lg bg-black/40 hover:bg-white/15 text-white text-[11px] sm:text-xs font-medium flex items-center gap-1 backdrop-blur-md transition cursor-pointer shrink-0 whitespace-nowrap active:scale-95 drop-shadow"
             >
-              <Server size={14} />
+              <Server size={13} />
               <span>Server {selectedStreamIndex + 1}</span>
               <ChevronDown
-                size={14}
+                size={12}
                 className={`transition-transform ${isFeedMenuOpen ? 'rotate-180' : ''}`}
               />
             </button>
 
             {isFeedMenuOpen && (
               <div
-                className="absolute top-[calc(100%+8px)] right-0 w-64 max-w-[calc(100vw-24px)] max-h-[70vh] overflow-y-auto no-scrollbar rounded-2xl bg-[#0c0c12]/90 backdrop-blur-3xl border border-white/20 p-1.5 shadow-[0_24px_64px_rgba(0,0,0,0.85),inset_0_1px_1px_rgba(255,255,255,0.16)] z-50"
+                className="absolute top-[calc(100%+6px)] right-0 w-56 max-w-[calc(100vw-24px)] max-h-[65vh] overflow-y-auto no-scrollbar rounded-xl bg-[#0d0d14]/92 backdrop-blur-2xl border border-white/10 p-1.5 shadow-2xl z-50"
                 onClick={(e) => e.stopPropagation()}
               >
-                <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-white/60 border-b border-white/10 mb-1">
+                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/55 mb-1">
                   Servers ({streams.length})
                 </div>
                 {streams.map((s, idx) => {
@@ -454,12 +454,12 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
                       type="button"
                       data-server={String(idx + 1)}
                       onClick={() => handleSelectServerById(String(idx + 1))}
-                      className={`w-full min-h-[40px] px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left transition cursor-pointer ${
+                      className={`w-full min-h-[34px] px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left transition cursor-pointer ${
                         isSelected ? 'bg-white text-black font-semibold' : 'text-white hover:bg-white/15'
                       }`}
                     >
                       <div className="min-w-0">
-                        <div className="text-xs sm:text-sm font-semibold truncate">
+                        <div className="text-xs font-semibold truncate">
                           Server {idx + 1}
                         </div>
                         <div className={`text-[10px] truncate ${isSelected ? 'text-black/70' : 'text-white/55'}`}>
@@ -468,7 +468,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
                             : `${s.hd ? 'HD' : 'SD'} • Backup Player`}
                         </div>
                       </div>
-                      {isSelected && <Check size={14} className="shrink-0" />}
+                      {isSelected && <Check size={13} className="shrink-0" />}
                     </button>
                   );
                 })}
@@ -479,11 +479,9 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
 
         {/* Resolving initial sports streams list */}
         {resolvingList ? (
-          <div className="w-full h-full flex flex-col items-center justify-center bg-black gap-3 text-white p-4">
-            <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-white/[0.12] backdrop-blur-2xl border border-white/25 shadow-[0_14px_40px_rgba(0,0,0,0.65),inset_0_1px_1px_rgba(255,255,255,0.28)] flex items-center justify-center">
-              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border-[2.5px] border-white/25 border-t-white animate-spin" />
-            </div>
-            <span className="text-xs sm:text-sm font-medium text-white/80 tracking-wide">
+          <div className="w-full h-full flex flex-col items-center justify-center bg-black gap-2.5 text-white p-4">
+            <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-full border-[2.5px] border-white/25 border-t-white animate-spin" />
+            <span className="text-xs font-medium text-white/80 tracking-wide">
               Loading live stream...
             </span>
           </div>
@@ -494,7 +492,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
             mediaType="movie"
             preResolvedSources={customPreResolvedSources}
             isLiveStream={!isVodMatch}
-            leftClearanceClass="pl-[62px] sm:pl-[104px]"
+            leftClearanceClass="pl-[46px] sm:pl-[82px]"
             rightClearanceClass="pr-3 sm:pr-5"
             serverOptions={playerServerOptions}
             activeServerId={String(selectedStreamIndex + 1)}
@@ -507,23 +505,21 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
         ) : (
           <div className="relative w-full h-full bg-black flex items-center justify-center">
             {loading && (
-              <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/90 gap-3 text-white pointer-events-none p-4">
-                <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-white/[0.12] backdrop-blur-2xl border border-white/25 shadow-[0_14px_40px_rgba(0,0,0,0.65),inset_0_1px_1px_rgba(255,255,255,0.28)] flex items-center justify-center">
-                  <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border-[2.5px] border-white/25 border-t-white animate-spin" />
-                </div>
-                <span className="text-xs sm:text-sm font-medium text-white/80 tracking-wide text-center">
+              <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/90 gap-2.5 text-white pointer-events-none p-4">
+                <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-full border-[2.5px] border-white/25 border-t-white animate-spin" />
+                <span className="text-xs font-medium text-white/80 tracking-wide text-center">
                   Connecting Server {selectedStreamIndex + 1}...
                 </span>
               </div>
             )}
 
             {streamTimedOut && (
-              <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/90 backdrop-blur-2xl gap-4 text-white p-6 text-center">
-                <div className="max-w-md rounded-3xl bg-[#0e0e16]/85 border border-white/20 p-6 space-y-4">
+              <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/90 backdrop-blur-xl gap-4 text-white p-6 text-center">
+                <div className="max-w-md rounded-2xl bg-[#101018]/90 p-5 sm:p-6 space-y-4 shadow-2xl">
                   <p className="text-sm sm:text-base font-semibold text-white">
                     Server {selectedStreamIndex + 1} did not respond in time
                   </p>
-                  <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <div className="flex flex-wrap items-center justify-center gap-2">
                     <button
                       type="button"
                       onClick={() => {
@@ -532,7 +528,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
                         setLoading(true);
                         setIframeKey((k) => k + 1);
                       }}
-                      className="min-h-[40px] px-4 py-2 rounded-2xl bg-white text-black hover:bg-white/90 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-white text-black hover:bg-white/90 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                     >
                       <RefreshCw size={13} />
                       <span>Retry Server</span>
@@ -546,7 +542,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
                         setLoading(true);
                         setIframeKey((k) => k + 1);
                       }}
-                      className="min-h-[40px] px-4 py-2 rounded-2xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold cursor-pointer border border-white/20"
+                      className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-white/12 hover:bg-white/22 text-white text-xs font-semibold cursor-pointer"
                     >
                       {bypassProxy ? 'Use Proxy Mode' : 'Try Direct Mode'}
                     </button>

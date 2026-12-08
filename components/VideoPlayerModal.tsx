@@ -445,17 +445,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     >
       {/* Upper Player Section */}
       <div className="relative flex-1 min-h-0 w-full bg-black overflow-hidden flex items-center justify-center">
-        {/* Floating Back Button Only (iOS 27 Liquid Glass) */}
+        {/* Floating Compact Borderless Back Button */}
         <button
           type="button"
           onClick={handleClose}
           aria-label="Back"
           title="Back"
           style={{
-            top: 'max(10px, env(safe-area-inset-top, 10px))',
-            left: 'max(10px, env(safe-area-inset-left, 10px))',
+            top: 'max(8px, env(safe-area-inset-top, 8px))',
+            left: 'max(8px, env(safe-area-inset-left, 8px))',
           }}
-          className="absolute z-40 w-10 h-10 sm:h-11 sm:w-auto sm:px-4 rounded-2xl bg-white/[0.11] hover:bg-white/[0.2] active:scale-95 text-white border border-white/20 shadow-[0_8px_24px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.22)] flex items-center justify-center gap-1.5 text-xs font-semibold transition-all cursor-pointer backdrop-blur-2xl shrink-0 whitespace-nowrap"
+          className="absolute z-40 w-8 h-8 sm:h-8 sm:w-auto sm:px-2.5 rounded-lg bg-transparent hover:bg-white/15 active:scale-95 text-white flex items-center justify-center gap-1.5 text-[11px] sm:text-xs font-medium transition cursor-pointer shrink-0 whitespace-nowrap drop-shadow"
         >
           <ArrowLeft size={16} />
           <span className="hidden sm:inline">Back</span>
@@ -466,24 +466,24 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           <div
             className="absolute z-50"
             style={{
-              top: 'max(10px, env(safe-area-inset-top, 10px))',
-              right: 'max(12px, env(safe-area-inset-right, 12px))',
+              top: 'max(8px, env(safe-area-inset-top, 8px))',
+              right: 'max(10px, env(safe-area-inset-right, 10px))',
             }}
           >
             <button
               type="button"
               onClick={() => setIsServerMenuOpen((prev) => !prev)}
               aria-label="Select Server"
-              className="min-h-[40px] sm:min-h-[44px] px-3 sm:px-4 rounded-2xl bg-white/[0.11] hover:bg-white/[0.2] border border-white/20 shadow-[0_8px_24px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.22)] text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5 backdrop-blur-2xl transition cursor-pointer shrink-0 whitespace-nowrap"
+              className="h-8 px-2.5 rounded-lg bg-black/40 hover:bg-white/15 text-white text-[11px] sm:text-xs font-medium flex items-center gap-1 backdrop-blur-md transition cursor-pointer shrink-0 whitespace-nowrap drop-shadow"
             >
-              <Server size={14} />
+              <Server size={13} />
               <span>{activeServerInfo.name}</span>
-              <ChevronDown size={14} className={`transition-transform ${isServerMenuOpen ? 'rotate-180' : ''}`} />
+              <ChevronDown size={12} className={`transition-transform ${isServerMenuOpen ? 'rotate-180' : ''}`} />
             </button>
 
             {isServerMenuOpen && (
-              <div className="absolute top-[calc(100%+8px)] right-0 w-60 max-w-[calc(100vw-24px)] rounded-2xl bg-[#0c0c12]/90 backdrop-blur-3xl border border-white/20 p-1.5 shadow-[0_24px_64px_rgba(0,0,0,0.85),inset_0_1px_1px_rgba(255,255,255,0.16)] z-50">
-                <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-white/60 border-b border-white/10 mb-1">
+              <div className="absolute top-[calc(100%+6px)] right-0 w-52 sm:w-56 max-w-[calc(100vw-24px)] rounded-xl bg-[#0d0d14]/92 backdrop-blur-2xl border border-white/10 p-1.5 shadow-2xl z-50">
+                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/55 mb-1">
                   Servers
                 </div>
                 {SERVERS.map((srv) => {
@@ -494,17 +494,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                       type="button"
                       data-server={srv.id}
                       onClick={() => handleSelectServer(srv.id)}
-                      className={`w-full min-h-[40px] px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left transition cursor-pointer ${
+                      className={`w-full min-h-[34px] px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left transition cursor-pointer ${
                         isSelected ? 'bg-white text-black font-semibold' : 'text-white hover:bg-white/15'
                       }`}
                     >
                       <div className="min-w-0">
-                        <div className="text-xs sm:text-sm font-semibold truncate">{srv.name}</div>
+                        <div className="text-xs font-semibold truncate">{srv.name}</div>
                         <div className={`text-[10px] truncate ${isSelected ? 'text-black/70' : 'text-white/55'}`}>
                           {srv.tag}
                         </div>
                       </div>
-                      {isSelected && <Check size={14} className="shrink-0" />}
+                      {isSelected && <Check size={13} className="shrink-0" />}
                     </button>
                   );
                 })}
@@ -516,10 +516,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         {/* Auto-switch info toast or error banner (only for external backup servers) */}
         {(switchNotice || (serverError && currentServer !== '1')) && (
           <div
-            className={`absolute left-1/2 -translate-x-1/2 z-40 bg-black/90 text-white px-4 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold shadow-xl pointer-events-none whitespace-nowrap max-w-[calc(100vw-24px)] truncate ${
-              serverError ? 'border border-red-500/50' : 'border border-white/25'
+            className={`absolute left-1/2 -translate-x-1/2 z-40 bg-black/80 backdrop-blur-xl text-white px-3.5 py-1 rounded-lg text-[11px] sm:text-xs font-medium shadow-lg pointer-events-none whitespace-nowrap max-w-[calc(100vw-24px)] truncate ${
+              serverError ? 'text-red-300' : 'text-white'
             }`}
-            style={{ top: 'max(58px, calc(env(safe-area-inset-top, 10px) + 48px))' }}
+            style={{ top: 'max(48px, calc(env(safe-area-inset-top, 8px) + 40px))' }}
           >
             {serverError || switchNotice}
           </div>
@@ -528,12 +528,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         {/* Video Viewport */}
         <div id="videoWrapper" className="absolute inset-0 w-full h-full z-10 bg-black flex items-center justify-center overflow-hidden">
           {(isResolving || (currentServer !== '1' && loading)) && (
-            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black gap-3 text-white pointer-events-none">
-              <div className="w-10 h-10 sm:w-12 sm:h-12 border-3 border-white/20 border-t-white rounded-full animate-spin" />
-              <div className="text-xs sm:text-sm font-semibold tracking-wide text-neutral-300">
+            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black gap-2.5 text-white pointer-events-none">
+              <div className="w-9 h-9 sm:w-11 sm:h-11 border-[2.5px] border-white/25 border-t-white rounded-full animate-spin" />
+              <div className="text-xs font-medium tracking-wide text-white/80">
                 {isResolving
                   ? `Connecting ${activeServerInfo.name}...`
-                  : `Loading ${activeServerInfo.name}`}
+                  : `Loading ${activeServerInfo.name}...`}
               </div>
             </div>
           )}
@@ -547,7 +547,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               mediaType={isTv ? 'tv' : 'movie'}
               season={season}
               episode={episode}
-              leftClearanceClass="pl-[56px] sm:pl-[108px]"
+              leftClearanceClass="pl-[46px] sm:pl-[82px]"
               rightClearanceClass="pr-3 sm:pr-5"
               serverOptions={SERVERS}
               activeServerId={currentServer}
@@ -605,22 +605,22 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             />
           ) : !isResolving ? (
             <div className="flex flex-col items-center justify-center h-full text-neutral-300 gap-4 p-6 text-center">
-              <div className="max-w-md space-y-1.5 rounded-3xl bg-white/[0.08] border border-white/20 p-5 sm:p-6 backdrop-blur-2xl shadow-[0_20px_60px_rgba(0,0,0,0.75),inset_0_1px_1px_rgba(255,255,255,0.16)]">
-                <p className="text-base sm:text-lg font-semibold text-white">
+              <div className="max-w-md space-y-2 rounded-2xl bg-[#101018]/90 p-5 sm:p-6 backdrop-blur-2xl shadow-2xl">
+                <p className="text-sm sm:text-base font-semibold text-white">
                   {serverError || `${activeServerInfo.name} is unavailable for this title`}
                 </p>
                 <p className="text-xs sm:text-sm text-white/70">
                   Please switch to Server 1, Server 2, or Server 3 to continue watching.
                 </p>
-                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-3">
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
                   {SERVERS.filter((s) => s.id !== currentServer).map((srv) => (
                     <button
                       key={srv.id}
                       type="button"
                       onClick={() => handleSelectServer(srv.id)}
-                      className="min-h-[42px] px-4 py-2 rounded-2xl bg-white/[0.14] hover:bg-white/[0.24] border border-white/25 text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5 backdrop-blur-2xl transition cursor-pointer active:scale-95"
+                      className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-white/12 hover:bg-white/22 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer active:scale-95"
                     >
-                      <Server size={14} />
+                      <Server size={13} />
                       <span>Switch to {srv.name}</span>
                     </button>
                   ))}

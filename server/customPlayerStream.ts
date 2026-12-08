@@ -443,12 +443,16 @@ function scoreNxshaCandidate(label: string, rawUrl: string): number {
 }
 
 function sourceLanguagePriority(src: ResolvedSource): number {
+  const id = src.id.toLowerCase();
   const label = src.label.toLowerCase();
+  if (id === "nitro" || id === "nitro-hls") return 10;
+  if (id.startsWith("nx-nitro")) return 9;
+  if (/\bnitro\b/i.test(label) && !id.includes("orion")) return 8;
   if (/\b(hindi|hin)\b|हिन्दी|हिंदी/i.test(label)) return 4;
-  if (/\b(multi|dual)\b/i.test(label) || src.id.startsWith("nx-nitro") || src.id.startsWith("nx-icemango") || src.id.startsWith("nitro-")) {
+  if (/\b(multi|dual)\b/i.test(label) || id.startsWith("nx-icemango") || id.startsWith("nitro-")) {
     return 3;
   }
-  if (/\b(english|eng|original)\b/i.test(label) || src.id.startsWith("fast-hd") || src.id.startsWith("backup-hd")) {
+  if (/\b(english|eng|original)\b/i.test(label) || id.startsWith("fast-hd") || id.startsWith("backup-hd")) {
     return 2;
   }
   if (/(tamil|telugu|kannada|malayalam|bengali|punjabi|russian|french|arabic|spanish|turkish|ptbr)/i.test(label)) {
@@ -467,7 +471,7 @@ function formatNxshaLabel(provider: string, rawLabel?: string, rawQuality?: stri
   }
   if (provider === "nitro") {
     const cleaned = clean.replace(/^[^|]+\|\s*/i, "").trim();
-    return cleaned ? `Fast HD • ${cleaned}` : "Fast HD • Multi-Audio";
+    return cleaned ? `Nitro HD • ${cleaned}` : "Nitro HD • Multi-Audio";
   }
   if (provider === "castle") {
     return clean ? `Cloud HD • ${clean}` : "Cloud HD • HLS";
@@ -1068,10 +1072,16 @@ export async function handleCustomPlayerStreamResolve(
   const standardBackup = backupHit.sources.filter((s) => !s.isHevc);
   const hevcBackup = backupHit.sources.filter((s) => s.isHevc);
 
-  const hlsPool = [...nxshaHls, ...nitroHls, ...standardPrimary.filter((s) => s.streamType === "hls"), ...standardBackup.filter((s) => s.streamType === "hls")];
+  const nitroSourcesFirst = [
+    ...nitroHls,
+    ...nxshaHls,
+    ...standardPrimary.filter((s) => s.streamType === "hls"),
+    ...standardBackup.filter((s) => s.streamType === "hls"),
+  ];
+  const hlsPool = nitroSourcesFirst;
   hlsPool.sort((a, b) => sourceLanguagePriority(b) - sourceLanguagePriority(a));
 
-  const mp4Pool = [...standardPrimary.filter((s) => s.streamType === "mp4"), ...standardBackup.filter((s) => s.streamType === "mp4"), ...nxshaMp4, ...nitroMp4];
+  const mp4Pool = [...nitroMp4, ...nxshaMp4, ...standardPrimary.filter((s) => s.streamType === "mp4"), ...standardBackup.filter((s) => s.streamType === "mp4")];
   mp4Pool.sort((a, b) => sourceLanguagePriority(b) - sourceLanguagePriority(a));
 
   const hevcPool = [...hevcPrimary, ...hevcBackup, ...nxshaHevc, ...nitroHevc];
@@ -1091,7 +1101,7 @@ export async function handleCustomPlayerStreamResolve(
   if (cleanedSources.length > 0) {
     const payload = {
       available: true,
-      provider: nxshaHls.length > 0 ? "nxsha" : nitroHls.length > 0 ? "nitro" : standardPrimary.length > 0 ? "primary" : "backup",
+      provider: nitroHls.length > 0 ? "nitro" : nxshaHls.length > 0 ? "nxsha" : standardPrimary.length > 0 ? "primary" : "backup",
       resolvedTmdbId: tmdbId,
       streamUrl: cleanedSources[0].url,
       sources: cleanedSources,

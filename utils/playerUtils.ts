@@ -282,28 +282,45 @@ export const savePreferredStreamProvider = (sourceId: string | undefined, label:
   } catch {}
 };
 
+export const isNitroStreamSource = (src: { id?: string; label?: string }): boolean => {
+  const id = String(src?.id || '').trim().toLowerCase();
+  const label = String(src?.label || '').trim().toLowerCase();
+  return (
+    id === 'nitro' ||
+    id === 'nitro-hls' ||
+    id.startsWith('nx-nitro') ||
+    (id.startsWith('nitro-') && id !== 'nitro-orion') ||
+    /\bnitro\b/i.test(label)
+  );
+};
+
 export const orderSourcesByPreference = <T extends { id?: string; label: string }>(sources: T[]): T[] => {
-  const pref = getPreferredStreamProvider();
-  if (!pref || sources.length <= 1) return sources;
+  if (sources.length <= 1) return sources;
 
-  const prefIdLower = String(pref.id || '').trim().toLowerCase();
-  const prefLabelLower = pref.label.trim().toLowerCase();
-  const prefPrefix = pref.prefix || extractProviderPrefix(pref.id);
+  // Always default to Nitro first whenever available (nitro / nitro-hls before nx-nitro)
+  const nitroRank = (src: T): number => {
+    const id = String(src.id || '').trim().toLowerCase();
+    if (id === 'nitro' || id === 'nitro-hls') return 3;
+    if (id.startsWith('nx-nitro')) return 2;
+    if (isNitroStreamSource(src)) return 1;
+    return 0;
+  };
 
-  let prefIdx = -1;
-  if (prefLabelLower) {
-    prefIdx = sources.findIndex((src) => src.label.trim().toLowerCase() === prefLabelLower);
-  }
-  if (prefIdx === -1 && prefIdLower) {
-    prefIdx = sources.findIndex((src) => String(src.id || '').trim().toLowerCase() === prefIdLower);
-  }
-  if (prefIdx === -1 && prefPrefix) {
-    prefIdx = sources.findIndex((src) => extractProviderPrefix(src.id) === prefPrefix);
+  let bestNitroIdx = -1;
+  let bestNitroScore = 0;
+  for (let i = 0; i < sources.length; i++) {
+    const score = nitroRank(sources[i]);
+    if (score > bestNitroScore) {
+      bestNitroScore = score;
+      bestNitroIdx = i;
+    }
   }
 
-  if (prefIdx <= 0) return sources;
-  const preferred = sources[prefIdx];
-  return [preferred, ...sources.slice(0, prefIdx), ...sources.slice(prefIdx + 1)];
+  if (bestNitroIdx > 0) {
+    const preferred = sources[bestNitroIdx];
+    return [preferred, ...sources.slice(0, bestNitroIdx), ...sources.slice(bestNitroIdx + 1)];
+  }
+  return sources;
 };
 
 export interface AudioPreference {
