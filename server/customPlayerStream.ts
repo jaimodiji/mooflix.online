@@ -7,6 +7,7 @@ const PRIMARY_REFERER = "https://embed.filmu.in/";
 const BACKUP_REFERER = "https://player.vidzee.wtf/";
 const NITRO_REFERER = "https://vidout.pages.dev/";
 const NXSHA_REFERER = "https://nxsha.space/";
+const PLAY4U_REFERER = "https://play4u.org/";
 const NO_REFERER = "none";
 const GITHUB_SUB_RAW = "https://raw.githubusercontent.com/Watchout2025/api/refs/heads/main";
 const DEFAULT_UA =
@@ -18,6 +19,7 @@ const ALLOWED_REFERERS = new Set([
   "https://player.moonflix.website/",
   NITRO_REFERER,
   NXSHA_REFERER,
+  PLAY4U_REFERER,
   NO_REFERER,
 ]);
 
@@ -244,12 +246,17 @@ async function probeStreamWithReferer(
     const ct = (res.headers.get("content-type") || "").toLowerCase();
     const acao = (res.headers.get("access-control-allow-origin") || "").trim();
 
-    if (!res.ok || ct.includes("text/html") || ct.includes("video/x-matroska")) {
+    if (!res.ok || ct.includes("video/x-matroska")) {
       res.body?.cancel().catch(() => {});
       return { ok: false, status: res.status, referer, allowDirectCors: false };
     }
 
-    if (ct.includes("text/plain")) {
+    const mayBeDisguisedText =
+      ct.includes("text/plain") ||
+      ct.includes("text/html") ||
+      (streamKind === "hls" && (ct.startsWith("image/") || ct.includes("javascript") || ct.includes("octet-stream")));
+
+    if (mayBeDisguisedText) {
       const sample = (await res.text()).slice(0, 64).trimStart();
       if (!sample.startsWith("#EXTM3U")) {
         return { ok: false, status: res.status, referer, allowDirectCors: false };
@@ -448,6 +455,9 @@ function sourceLanguagePriority(src: ResolvedSource): number {
   if (id === "nitro" || id === "nitro-hls") return 10;
   if (id.startsWith("nx-nitro")) return 9;
   if (/\bnitro\b/i.test(label) && !id.includes("orion")) return 8;
+  if (id.startsWith("play4u")) {
+    return /\b(hindi|hin|multi|dual)\b/i.test(label) ? 7 : 6;
+  }
   if (/\b(hindi|hin)\b|हिन्दी|हिंदी/i.test(label)) return 4;
   if (/\b(multi|dual)\b/i.test(label) || id.startsWith("nx-icemango") || id.startsWith("nitro-")) {
     return 3;
@@ -941,6 +951,148 @@ async function resolveBackupSources(
   }
 }
 
+function unsealPlay4uValue(raw: unknown, sealKey: string): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("pa!~")) return trimmed;
+  try {
+    let b64 = trimmed.slice(4).replace(/-/g, "+").replace(/_/g, "/");
+    while (b64.length % 4 !== 0) b64 += "=";
+    const bin = atob(b64);
+    let out = "";
+    for (let i = 0; i < bin.length; i++) {
+      out += String.fromCharCode(bin.charCodeAt(i) ^ sealKey.charCodeAt(i % sealKey.length));
+    }
+    return out.trim();
+  } catch {
+    return "";
+  }
+}
+
+function extractBalancedJsonAfter(text: string, markerRegex: RegExp): any | null {
+  const m = text.match(markerRegex);
+  if (!m || m.index === undefined) return null;
+  const start = m.index + m[0].length;
+  const braceStart = text.indexOf("{", start);
+  if (braceStart === -1) return null;
+  let depth = 0;
+  let inStr = false;
+  let escaped = false;
+  for (let i = braceStart; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        try {
+          return JSON.parse(text.slice(braceStart, i + 1));
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+async function resolvePlay4uSources(
+  imdbId: string,
+  isTv: boolean,
+  season: number,
+  episode: number
+): Promise<{ sources: ResolvedSource[]; thumbnailsUrl?: string }> {
+  if (!imdbId || !/^tt\d+$/i.test(imdbId)) return { sources: [] };
+  const sPad = String(season).padStart(2, "0");
+  const ePad = String(episode).padStart(2, "0");
+  const pageUrl = isTv
+    ? `https://play4u.org/series/${encodeURIComponent(imdbId)}/s-${sPad}/ep-${ePad}`
+    : `https://play4u.org/${encodeURIComponent(imdbId)}`;
+
+  try {
+    const res = await fetchWithTimeout(
+      pageUrl,
+      {
+        headers: {
+          "User-Agent": DEFAULT_UA,
+          Referer: "https://mooflix.online/",
+          Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
+        },
+      },
+      3200
+    );
+    if (!res.ok) return { sources: [] };
+    const html = await res.text();
+    const sealKey =
+      html.match(/window\.__PA_SEAL_KEY__\s*=\s*["']([^"']+)["']/)?.[1] || "pa4u-stream-seal-v1";
+    const playData = extractBalancedJsonAfter(html, /window\.__PA_PLAY__\s*=\s*/);
+    if (!playData || !playData.ok) return { sources: [] };
+
+    const rawStreams: any[] = Array.isArray(playData.streams) ? [...playData.streams] : [];
+    const item = playData.item || {};
+    if (rawStreams.length === 0 && item.video_url) {
+      rawStreams.push({
+        id: item.stream_id || 1,
+        m3u8_url: item.video_url,
+        thumbs_vtt_url: item.thumbs_url || item.thumbs_vtt_url,
+        languages: item.languages,
+        qualities: item.qualities,
+      });
+    }
+    if (rawStreams.length === 0) return { sources: [] };
+
+    let resolvedVtt: string | undefined;
+    const candidates = rawStreams.slice(0, 3);
+    const settled = await Promise.all(
+      candidates.map(async (st, idx) => {
+        const rawM3u8 = unsealPlay4uValue(st?.m3u8_url || st?.hls || "", sealKey);
+        if (!rawM3u8 || !isSafeExternalHttpUrl(rawM3u8)) return null;
+        let probe = await probeStreamWithReferer(rawM3u8, PLAY4U_REFERER, "hls");
+        if (!probe.ok) {
+          probe = await probeStreamWithReferer(rawM3u8, NO_REFERER, "hls");
+        }
+        if (!probe.ok) return null;
+
+        if (!resolvedVtt) {
+          const vttRaw = unsealPlay4uValue(st?.thumbs_vtt_url || st?.thumbs_url || item.thumbs_url || "", sealKey);
+          if (vttRaw && isSafeExternalHttpUrl(vttRaw)) {
+            resolvedVtt = toProxyUrl(vttRaw, probe.referer, { vtt: true });
+          }
+        }
+
+        const langs: string[] = Array.isArray(st?.languages)
+          ? st.languages.map((l: any) => String(l?.name || l?.code || "").trim()).filter(Boolean)
+          : [];
+        const langText = langs.length > 1 ? "Multi-Audio" : langs[0] || "";
+        const label = langText ? `Play4U HD • ${langText}` : "Play4U HD • Adaptive";
+
+        return {
+          id: `play4u-${idx}`,
+          label,
+          quality: "1080p",
+          streamType: "hls" as const,
+          url: toProxyUrl(rawM3u8, probe.referer),
+        } as ResolvedSource;
+      })
+    );
+
+    return {
+      sources: settled.filter((s): s is ResolvedSource => Boolean(s)),
+      thumbnailsUrl: resolvedVtt,
+    };
+  } catch {
+    return { sources: [] };
+  }
+}
+
 const CUSTOM_STREAM_CACHE_TTL_MS = 90 * 1000;
 const customStreamResolveCache = new Map<string, { payload: any; timestamp: number }>();
 const tmdbToImdbCache = new Map<string, { imdbId: string; timestamp: number }>();
@@ -1033,14 +1185,31 @@ export async function handleCustomPlayerStreamResolve(
   // Kick off all providers in parallel; do not block fast HLS streams on slow cold-starting Render dynos
   const nxshaPromise = resolveNxshaSources(tmdbId, isTv, season, episode, imdbId);
   const nitroPromise = resolveNitroSources(tmdbId, isTv, season, episode);
+  const play4uPromise = imdbId
+    ? resolvePlay4uSources(imdbId, isTv, season, episode)
+    : Promise.resolve({ sources: [] as ResolvedSource[], thumbnailsUrl: undefined });
   const primaryPromise = resolvePrimarySources(tmdbId, isTv, season, episode);
   const backupPromise = resolveBackupSources(tmdbId, isTv, season, episode);
 
   const [nxshaSources, nitroSources] = await Promise.all([nxshaPromise, nitroPromise]);
+  let play4uHit: { sources: ResolvedSource[]; thumbnailsUrl?: string } = { sources: [] };
+  if (nitroSources.length > 0 || nxshaSources.length > 0) {
+    const racedP4 = await Promise.race([
+      play4uPromise,
+      new Promise<{ sources: ResolvedSource[]; thumbnailsUrl?: string }>((resolve) =>
+        setTimeout(() => resolve({ sources: [] }), 900)
+      ),
+    ]);
+    play4uHit = racedP4;
+  } else {
+    play4uHit = await play4uPromise;
+  }
+
   const hasFastHls =
     nxshaSources.some((s) => s.streamType === "hls") ||
-    nitroSources.some((s) => s.streamType === "hls");
-  const hasFastSources = nxshaSources.length + nitroSources.length > 0;
+    nitroSources.some((s) => s.streamType === "hls") ||
+    play4uHit.sources.some((s) => s.streamType === "hls");
+  const hasFastSources = nxshaSources.length + nitroSources.length + play4uHit.sources.length > 0;
 
   let primaryHit: { sources: ResolvedSource[]; thumbnailsUrl?: string; error?: string } = { sources: [] };
   let backupHit: { sources: ResolvedSource[]; thumbnailsUrl?: string } = { sources: [] };
@@ -1075,6 +1244,7 @@ export async function handleCustomPlayerStreamResolve(
   const nitroSourcesFirst = [
     ...nitroHls,
     ...nxshaHls,
+    ...play4uHit.sources,
     ...standardPrimary.filter((s) => s.streamType === "hls"),
     ...standardBackup.filter((s) => s.streamType === "hls"),
   ];
@@ -1101,11 +1271,11 @@ export async function handleCustomPlayerStreamResolve(
   if (cleanedSources.length > 0) {
     const payload = {
       available: true,
-      provider: nitroHls.length > 0 ? "nitro" : nxshaHls.length > 0 ? "nxsha" : standardPrimary.length > 0 ? "primary" : "backup",
+      provider: nitroHls.length > 0 ? "nitro" : nxshaHls.length > 0 ? "nxsha" : play4uHit.sources.length > 0 ? "play4u" : standardPrimary.length > 0 ? "primary" : "backup",
       resolvedTmdbId: tmdbId,
       streamUrl: cleanedSources[0].url,
       sources: cleanedSources,
-      thumbnailsUrl: primaryHit.thumbnailsUrl || backupHit.thumbnailsUrl,
+      thumbnailsUrl: primaryHit.thumbnailsUrl || backupHit.thumbnailsUrl || play4uHit.thumbnailsUrl,
     };
     if (customStreamResolveCache.size > 300) {
       const oldestKey = customStreamResolveCache.keys().next().value;
@@ -1299,32 +1469,7 @@ export async function handleCustomPlayerProxy(req: Request, url: URL): Promise<R
       });
     }
 
-    const looksLikeHlsExt =
-      contentType.includes("mpegurl") ||
-      pathnameLower.endsWith(".m3u8") ||
-      pathnameLower.endsWith(".m3u");
-
-    const maybeTextManifest =
-      looksLikeHlsExt ||
-      ((contentType.includes("text/plain") || pathnameLower.endsWith(".txt") || pathnameLower.includes("/m3u8")) &&
-        !pathnameLower.endsWith(".srt") &&
-        !pathnameLower.endsWith(".vtt") &&
-        !contentType.startsWith("video/"));
-
-    if (maybeTextManifest && upstreamRes.ok) {
-      const playlistText = await upstreamRes.text();
-      if (!looksLikeHlsExt && !playlistText.trimStart().startsWith("#EXTM3U")) {
-        return new Response(playlistText, {
-          status: upstreamRes.status,
-          headers: {
-            "Content-Type": upstreamRes.headers.get("content-type") || "text/plain; charset=utf-8",
-            "Cache-Control": "no-cache",
-            ...CORS_HEADERS,
-          },
-        });
-      }
-
-      const basePlaylistUrl = resolvedFinalUrl;
+    const rewritePlaylistResponse = async (playlistText: string, basePlaylistUrl: string, status: number) => {
       const apiKeyParam = getApiKeyParam(basePlaylistUrl) || getApiKeyParam(targetRaw);
       const lines = playlistText.split(/\r?\n/);
       const isMasterPlaylist =
@@ -1371,18 +1516,117 @@ export async function handleCustomPlayerProxy(req: Request, url: URL): Promise<R
         .join("\n");
 
       return new Response(rewritten, {
-        status: upstreamRes.status,
+        status,
         headers: {
           "Content-Type": "application/vnd.apple.mpegurl; charset=utf-8",
           "Cache-Control": "no-cache, no-store, must-revalidate",
           ...CORS_HEADERS,
         },
       });
+    };
+
+    const looksLikeHlsExt =
+      contentType.includes("mpegurl") ||
+      pathnameLower.endsWith(".m3u8") ||
+      pathnameLower.endsWith(".m3u");
+
+    const maybeDisguisedPlaylist =
+      looksLikeHlsExt ||
+      (upstreamRes.ok &&
+        !contentType.startsWith("video/") &&
+        !contentType.startsWith("audio/") &&
+        !pathnameLower.endsWith(".ts") &&
+        !pathnameLower.endsWith(".mp4") &&
+        !pathnameLower.endsWith(".vtt") &&
+        !pathnameLower.endsWith(".png") &&
+        !pathnameLower.endsWith(".webp"));
+
+    if (looksLikeHlsExt && upstreamRes.ok) {
+      const playlistText = await upstreamRes.text();
+      return rewritePlaylistResponse(playlistText, resolvedFinalUrl, upstreamRes.status);
+    }
+
+    if (maybeDisguisedPlaylist && upstreamRes.body) {
+      const reader = upstreamRes.body.getReader();
+      const firstRead = await reader.read();
+      const firstChunk = firstRead.value;
+      if (firstChunk && firstChunk.length > 0) {
+        const sampleText = new TextDecoder().decode(firstChunk.subarray(0, 64)).trimStart();
+        if (sampleText.startsWith("#EXTM3U")) {
+          const chunks: Uint8Array[] = [firstChunk];
+          let done = firstRead.done;
+          while (!done) {
+            const next = await reader.read();
+            if (next.value) chunks.push(next.value);
+            done = next.done;
+          }
+          const totalLen = chunks.reduce((acc, c) => acc + c.byteLength, 0);
+          const merged = new Uint8Array(totalLen);
+          let offset = 0;
+          for (const c of chunks) {
+            merged.set(c, offset);
+            offset += c.byteLength;
+          }
+          const fullText = new TextDecoder().decode(merged);
+          return rewritePlaylistResponse(fullText, resolvedFinalUrl, upstreamRes.status);
+        }
+
+        // Not an M3U8 playlist — stream first chunk + remaining upstream body with zero full-file buffering
+        const passStream = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(firstChunk);
+            if (firstRead.done) {
+              controller.close();
+              return;
+            }
+            try {
+              while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                if (value) controller.enqueue(value);
+              }
+              controller.close();
+            } catch (e) {
+              controller.error(e);
+            }
+          },
+          cancel() {
+            reader.cancel().catch(() => {});
+          },
+        });
+
+        const isTsMagic = firstChunk.length >= 189 && firstChunk[0] === 0x47 && firstChunk[188] === 0x47;
+        const normalizedCt = isTsMagic
+          ? "video/mp2t"
+          : upstreamRes.headers.get("content-type") || "application/octet-stream";
+
+        const passHeaders: Record<string, string> = {
+          "Content-Type": normalizedCt,
+          "Cache-Control": /\.(ts|m4s|m4a|mp4|vtt|key|png|jpg|html|js)(\?|$)/i.test(pathnameLower)
+            ? "public, max-age=3600"
+            : "no-cache",
+          ...CORS_HEADERS,
+        };
+        const contentLength = upstreamRes.headers.get("content-length");
+        if (contentLength) passHeaders["Content-Length"] = contentLength;
+        const contentRange = upstreamRes.headers.get("content-range");
+        if (contentRange) passHeaders["Content-Range"] = contentRange;
+        const acceptRanges = upstreamRes.headers.get("accept-ranges");
+        if (acceptRanges) passHeaders["Accept-Ranges"] = acceptRanges;
+
+        return new Response(passStream, {
+          status: upstreamRes.status,
+          headers: passHeaders,
+        });
+      }
     }
 
     const resHeaders: Record<string, string> = {
-      "Content-Type": upstreamRes.headers.get("content-type") || "application/octet-stream",
-      "Cache-Control": /\.(ts|m4s|m4a|mp4|vtt|key)(\?|$)/i.test(pathnameLower)
+      "Content-Type":
+        pathnameLower.endsWith(".png") && (contentType.includes("text/html") || contentType.includes("octet-stream"))
+          ? "image/png"
+          : upstreamRes.headers.get("content-type") || "application/octet-stream",
+      "Cache-Control": /\.(ts|m4s|m4a|mp4|vtt|key|png|webp)(\?|$)/i.test(pathnameLower)
         ? "public, max-age=3600"
         : "no-cache",
       ...CORS_HEADERS,

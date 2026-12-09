@@ -15,6 +15,7 @@ import {
   handleCustomPlayerSubtitles,
   getNxshaPayloadKey,
 } from "./server/customPlayerStream.ts";
+import { handleIptvChannelsRequest } from "./server/iptvDirectory.ts";
 import { Readable } from "node:stream";
 
 dotenv.config();
@@ -1077,6 +1078,21 @@ app.get("/api/sports-channels", (_req, res) => {
   }
 });
 
+// IPTV-org Live TV Directory API
+app.get("/api/iptv/channels", async (req, res) => {
+  try {
+    const fullUrl = `${req.protocol}://${req.get("host") || "localhost"}${req.originalUrl}`;
+    const apiRes = await handleIptvChannelsRequest(new URL(fullUrl));
+    res.status(apiRes.status);
+    apiRes.headers.forEach((value, key) => {
+      res.setHeader(key, value);
+    });
+    return res.send(await apiRes.text());
+  } catch {
+    return res.status(502).json({ success: false, channels: [], categories: [], total: 0 });
+  }
+});
+
 const isSafeExternalHttpUrlServer = (rawUrl: string): boolean => {
   try {
     const u = new URL(rawUrl);
@@ -1243,16 +1259,34 @@ app.get("/api/sports-hls", async (req, res) => {
   }
 });
 
+const decloakMpegTsBuffer = (buf: Buffer): { buffer: Buffer; isTs: boolean } => {
+  if (buf.length < 188) return { buffer: buf, isTs: false };
+  if (buf[0] === 0x47 && (buf.length < 376 || buf[188] === 0x47)) {
+    return { buffer: buf, isTs: true };
+  }
+  const scanLimit = Math.min(buf.length - 377, 1024);
+  for (let i = 1; i <= scanLimit; i++) {
+    if (buf[i] === 0x47 && buf[i + 188] === 0x47 && buf[i + 376] === 0x47) {
+      const alignedLen = Math.floor((buf.length - i) / 188) * 188;
+      if (alignedLen >= 188) {
+        return { buffer: buf.subarray(i, i + alignedLen), isTs: true };
+      }
+    }
+  }
+  return { buffer: buf, isTs: false };
+};
+
 app.all("/api/stream-proxy", async (req, res) => {
   if (req.method === "OPTIONS") {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-DTK, Accept");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-DTK, Accept, Range");
     return res.status(204).end();
   }
 
   const targetRaw = ((req.query.url as string) || "").trim();
   const explicitRef = ((req.query.ref as string) || "").trim();
+  const explicitUaRaw = ((req.query.ua as string) || "").replace(/[\r\n]/g, "").trim().slice(0, 240);
   if (!isSafeExternalHttpUrlServer(targetRaw)) {
     return res.status(400).send("Invalid proxy URL");
   }
@@ -1260,18 +1294,35 @@ app.all("/api/stream-proxy", async (req, res) => {
   try {
     const targetUrl = new URL(targetRaw);
     const referer = getEffectiveRefererServer(targetUrl, explicitRef);
-    const ua = sanitizeSportsUaServer(req.headers["user-agent"] as string);
+    const ua = explicitUaRaw || sanitizeSportsUaServer(req.headers["user-agent"] as string);
 
     const headers: Record<string, string> = {
       "User-Agent": ua,
-      Referer: referer,
       Accept: (req.headers["accept"] as string) || "*/*",
     };
-    if (targetUrl.hostname.includes("damitv.st") || targetUrl.hostname.includes("ondemand.st")) {
-      headers.Origin = "https://ondemand.st";
+    const isDamitvProxySeg =
+      targetUrl.hostname.includes("damitv.st") && targetUrl.pathname.includes("/live-hls/proxy");
+    if (isDamitvProxySeg) {
+      headers.Referer = `${targetUrl.origin}/`;
+      headers.Origin = targetUrl.origin;
+    } else if (
+      explicitRef ||
+      targetUrl.hostname.includes("damitv.st") ||
+      targetUrl.hostname.includes("ondemand.st") ||
+      targetUrl.hostname.includes("taifood-blog.asia") ||
+      targetUrl.hostname.includes("ppv.st") ||
+      targetUrl.hostname.includes("ehgembxe.cfd") ||
+      targetUrl.hostname.includes("shoewiki.click")
+    ) {
+      headers.Referer = referer;
+    }
+    if (!isDamitvProxySeg && (targetUrl.hostname.includes("damitv.st") || targetUrl.hostname.includes("ondemand.st"))) {
+      headers.Origin = `${targetUrl.origin}`;
     } else if (targetUrl.hostname.includes("taifood-blog.asia") || targetUrl.hostname.includes("ppv.st")) {
       headers.Origin = "https://taifood-blog.asia";
     }
+    const rangeHeader = req.headers["range"] as string | undefined;
+    if (rangeHeader) headers.Range = rangeHeader;
     const dtkHeader = req.headers["x-dtk"] as string | undefined;
     if (dtkHeader) headers["X-DTK"] = dtkHeader;
     const reqContentType = req.headers["content-type"] as string | undefined;
@@ -1303,7 +1354,7 @@ app.all("/api/stream-proxy", async (req, res) => {
           body: currentMethod !== "GET" && currentMethod !== "HEAD" ? reqBody : undefined,
           redirect: "manual",
         },
-        7500
+        9500
       );
       if (hopRes.status >= 300 && hopRes.status < 400) {
         const location = hopRes.headers.get("location");
@@ -1317,10 +1368,11 @@ app.all("/api/stream-proxy", async (req, res) => {
           return res.status(403).send("Blocked unsafe redirect");
         }
         if (new URL(nextUrl).hostname !== new URL(currentUrl).hostname) {
-          // Do not forward referer/origin/dtk cookies across third-party segment CDNs (e.g. tiktokcdn)
           currentHeaders = {
             "User-Agent": ua,
             Accept: "*/*",
+            ...(explicitRef ? { Referer: explicitRef } : {}),
+            ...(rangeHeader ? { Range: rangeHeader } : {}),
           };
         }
         if (hopRes.status === 301 || hopRes.status === 302 || hopRes.status === 303) {
@@ -1338,15 +1390,31 @@ app.all("/api/stream-proxy", async (req, res) => {
     }
 
     const finalTargetUrl = new URL(currentUrl);
+    const finalPathLower = finalTargetUrl.pathname.toLowerCase();
     const contentType = (upstreamRes.headers.get("content-type") || "application/octet-stream").toLowerCase();
-    const isPlaylist = contentType.includes("mpegurl") || finalTargetUrl.pathname.toLowerCase().endsWith(".m3u8");
+    const isPlaylist =
+      contentType.includes("mpegurl") ||
+      finalPathLower.endsWith(".m3u8") ||
+      finalPathLower.endsWith(".m3u");
 
     res.setHeader("Access-Control-Allow-Origin", "*");
 
-    if (isPlaylist && upstreamRes.ok) {
-      const playlistText = await upstreamRes.text();
-      const basePlaylistUrl = upstreamRes.url || currentUrl;
-      const rewritten = playlistText
+    const forwardExtraParams = () => {
+      let extra = "";
+      if (finalTargetUrl.hostname.includes("damitv.st")) {
+        extra += `&ref=${encodeURIComponent(`${finalTargetUrl.origin}/`)}`;
+      } else if (explicitRef) {
+        extra += `&ref=${encodeURIComponent(explicitRef)}`;
+      } else if (finalTargetUrl.hostname.includes("ondemand.st")) {
+        extra += `&ref=${encodeURIComponent(referer)}`;
+      }
+      if (explicitUaRaw) extra += `&ua=${encodeURIComponent(explicitUaRaw)}`;
+      return extra;
+    };
+
+    const rewritePlaylistBody = (playlistText: string, basePlaylistUrl: string) => {
+      const extraParams = forwardExtraParams();
+      return playlistText
         .split(/\r?\n/)
         .map((line) => {
           const trimmed = line.trim();
@@ -1356,7 +1424,7 @@ app.all("/api/stream-proxy", async (req, res) => {
               try {
                 const abs = new URL(uri, basePlaylistUrl).toString();
                 if (!isSafeExternalHttpUrlServer(abs)) return `URI="${uri}"`;
-                return `URI="/api/stream-proxy?url=${encodeURIComponent(abs)}&ref=${encodeURIComponent(referer)}"`;
+                return `URI="/api/stream-proxy?url=${encodeURIComponent(abs)}${extraParams}"`;
               } catch {
                 return `URI="${uri}"`;
               }
@@ -1365,16 +1433,56 @@ app.all("/api/stream-proxy", async (req, res) => {
           try {
             const abs = new URL(trimmed, basePlaylistUrl).toString();
             if (!isSafeExternalHttpUrlServer(abs)) return line;
-            return `/api/stream-proxy?url=${encodeURIComponent(abs)}&ref=${encodeURIComponent(referer)}`;
+            return `/api/stream-proxy?url=${encodeURIComponent(abs)}${extraParams}`;
           } catch {
             return line;
           }
         })
         .join("\n");
+    };
 
+    if (isPlaylist && upstreamRes.ok) {
+      const playlistText = await upstreamRes.text();
+      const basePlaylistUrl = upstreamRes.url || currentUrl;
       res.setHeader("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
       res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-      return res.status(upstreamRes.status).send(rewritten);
+      return res.status(upstreamRes.status).send(rewritePlaylistBody(playlistText, basePlaylistUrl));
+    }
+
+    // Check if upstream disguised an MPEG-TS segment (e.g. image/webp RIFF header on daarmee/damitv) or an #EXTM3U manifest
+    const maybeCloakedSegment =
+      upstreamRes.ok &&
+      (contentType.startsWith("image/") ||
+        finalPathLower.includes("/live-hls/proxy") ||
+        finalPathLower.endsWith(".ts"));
+
+    if (maybeCloakedSegment) {
+      const rawBuf = Buffer.from(await upstreamRes.arrayBuffer());
+      if (rawBuf.slice(0, 16).toString("utf8").trimStart().startsWith("#EXTM3U")) {
+        const basePlaylistUrl = upstreamRes.url || currentUrl;
+        res.setHeader("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
+        res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+        return res.status(upstreamRes.status).send(rewritePlaylistBody(rawBuf.toString("utf8"), basePlaylistUrl));
+      }
+      const decloaked = decloakMpegTsBuffer(rawBuf);
+      res.setHeader("Content-Type", decloaked.isTs ? "video/mp2t" : (upstreamRes.headers.get("content-type") || "application/octet-stream"));
+      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("Content-Length", String(decloaked.buffer.length));
+      return res.status(upstreamRes.status).send(decloaked.buffer);
+    }
+
+    // Handle playlists served as text/plain without .m3u8 extension
+    if (upstreamRes.ok && contentType.includes("text/plain") && !finalPathLower.endsWith(".ts")) {
+      const txt = await upstreamRes.text();
+      if (txt.trimStart().startsWith("#EXTM3U")) {
+        const basePlaylistUrl = upstreamRes.url || currentUrl;
+        res.setHeader("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
+        res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+        return res.status(upstreamRes.status).send(rewritePlaylistBody(txt, basePlaylistUrl));
+      }
+      res.setHeader("Content-Type", upstreamRes.headers.get("content-type") || "text/plain; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache");
+      return res.status(upstreamRes.status).send(txt);
     }
 
     const isStaticAsset = /\.(js|css|woff2?|png|jpg|svg)(\?|$)/i.test(targetUrl.pathname);

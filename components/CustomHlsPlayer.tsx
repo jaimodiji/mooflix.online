@@ -388,6 +388,11 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   const previewInitUrlRef = useRef<string>('');
   const previewReadyRef = useRef<boolean>(false);
   const pendingPreviewBucketRef = useRef<number>(0);
+  const hoverActiveRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    hoverActiveRef.current = Boolean(hoverSeek);
+  }, [hoverSeek]);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -924,22 +929,34 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
       const hadActivePlayback =
         settledReady || hadPlaybackThisSessionRef.current || resumeTarget > 5;
+      const lockedToUserOrPlayingStream =
+        !isLiveStream &&
+        !hasPreResolvedSources &&
+        (hadActivePlayback || userManualStreamPickRef.current);
 
-      // If stream token expired mid-playback, quickly refresh the same stream URL once before failing over
-      if (hadActivePlayback && options?.allowTokenRefresh) {
+      // If stream token expired mid-playback, quickly refresh the same stream URL once in place
+      if ((hadActivePlayback || lockedToUserOrPlayingStream) && options?.allowTokenRefresh) {
         if (await tryRefreshSameStreamUrl()) {
           return;
         }
       }
 
       if (!mounted) return;
+
+      // Never switch Server 1 streams automatically mid-content or after user picked a stream
+      if (lockedToUserOrPlayingStream) {
+        setStreamStatus('error');
+        setErrorMsg(fallbackMsg);
+        setIsBuffering(false);
+        return;
+      }
+
       failedSourceIndicesRef.current.add(activeSourceIndex);
 
-      // Shift automatically to the next healthy untried Server 1 stream (startup OR mid-content)
+      // Startup auto-failover before playback begins (or multi-source pre-resolved backup)
       const untried = getUntriedSourceIndices(activeSourceIndex);
       if (untried.length > 0) {
         let nextIdx = untried[0];
-        // If multiple backup streams exist, quickly verify readiness so we skip broken backups without buffering
         if (untried.length > 1) {
           if (warmedCandidateIdx === untried[0] && warmedCandidateOk === true) {
             nextIdx = untried[0];
@@ -959,11 +976,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
               nextIdx = foundHealthy;
             } else {
               const remaining = getUntriedSourceIndices(activeSourceIndex);
-              if (remaining.length === 0) {
-                nextIdx = -1;
-              } else {
-                nextIdx = remaining[0];
-              }
+              nextIdx = remaining.length === 0 ? -1 : remaining[0];
             }
           }
         }
@@ -972,24 +985,21 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           const nextLabel = streamSources[nextIdx].label;
           setIsBuffering(true);
           setActiveSourceIndex(nextIdx);
-          showToast(
-            hadActivePlayback
-              ? `Switched to ${nextLabel}`
-              : `${activeSource.label} unavailable · Trying ${nextLabel}`
-          );
+          showToast(`${activeSource.label} unavailable · Trying ${nextLabel}`);
           return;
         }
       }
 
-      // All Server 1 streams failed — show Server 1 unavailable error with manual Server 2 / Server 3 buttons
+      // All startup streams failed — show error UI and notify parent (SportStreamModal switches to backup embed server)
       setStreamStatus('error');
       setErrorMsg(fallbackMsg);
       setIsBuffering(false);
       onStreamUnavailable?.(fallbackMsg);
     };
 
-    // Fast startup guard: switch quickly when backup Server 1 streams exist instead of hanging on buffering
-    const startupTimeoutMs = hasUntriedBackup() ? 7500 : 15000;
+    // Fast startup guard: switch quickly when backup startup streams exist instead of hanging on buffering
+    const canStartupSwitch = !userManualStreamPickRef.current && hasUntriedBackup();
+    const startupTimeoutMs = isLiveStream && hasPreResolvedSources ? 11000 : canStartupSwitch ? 7500 : 15000;
     watchdogTimer = window.setTimeout(() => {
       if (!mounted || settledReady || hadPlaybackThisSessionRef.current) return;
       if (videoEl.readyState >= 2 || videoEl.currentTime > 0.5) {
@@ -1001,7 +1011,9 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       );
     }, startupTimeoutMs);
 
-    // Mid-content stall & freeze recovery: nudge at 3.5s + pre-warm backup, switch smoothly at 7.5s if still frozen
+    // Mid-content stall & freeze recovery:
+    // - Server 1 VOD recovers strictly IN-PLACE on the chosen stream (never switches streams mid-content).
+    // - Live Sports / IPTV nudges first, and hands off to backup embed server if dead for >=12s.
     let lastNudgeAt = 0;
     let lastWarmAt = 0;
     stallInterval = window.setInterval(() => {
@@ -1036,38 +1048,39 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       const now = Date.now();
       const stalledForMs = now - stallStartMs;
 
-      // Step 1 (~3.5s stalled): gentle in-place recovery nudge + silently pre-warm next untried backup stream
-      if (stalledForMs >= 3500 && !didNudgeStall && now - lastNudgeAt >= 6000) {
+      if (stalledForMs >= 3000 && now - lastNudgeAt >= 5000) {
         lastNudgeAt = now;
         didNudgeStall = true;
         if (hlsRef.current) {
           try {
-            hlsRef.current.startLoad(videoEl.currentTime);
+            hlsRef.current.startLoad(videoEl.currentTime > 0.5 ? videoEl.currentTime : -1);
           } catch {}
         } else {
           try {
             videoEl.play().catch(() => {});
           } catch {}
         }
-        const untried = getUntriedSourceIndices(activeSourceIndex);
-        if (untried.length > 0 && now - lastWarmAt >= 8000) {
-          lastWarmAt = now;
-          const targetIdx = untried[0];
-          warmedCandidateIdx = targetIdx;
-          warmedCandidateOk = null;
-          probeCandidateQuick(targetIdx).then((ok) => {
-            if (mounted && warmedCandidateIdx === targetIdx) {
-              warmedCandidateOk = ok;
-            }
-          });
+        if (!hasPreResolvedSources && !userManualStreamPickRef.current) {
+          const untried = getUntriedSourceIndices(activeSourceIndex);
+          if (untried.length > 0 && now - lastWarmAt >= 12000) {
+            lastWarmAt = now;
+            const targetIdx = untried[0];
+            warmedCandidateIdx = targetIdx;
+            warmedCandidateOk = null;
+            probeCandidateQuick(targetIdx).then((ok) => {
+              if (mounted && warmedCandidateIdx === targetIdx) {
+                warmedCandidateOk = ok;
+              }
+            });
+          }
         }
       }
 
-      // Step 2 (~7.5s still frozen mid-content): switch seamlessly to next healthy Server 1 stream at currentTime
-      if (stalledForMs >= 7500 && hasUntriedBackup()) {
+      // Only Live Sports/IPTV auto-falls back to backup embed player if live stream dies mid-watch
+      if (isLiveStream && hasPreResolvedSources && stalledForMs >= 12000) {
         advanceOrFail(
-          `Playback stalled on ${activeServerLabel}. Please retry or switch to another server.`,
-          { reason: 'mid_stall' }
+          `Live stream interrupted on ${activeServerLabel}. Switching to backup server...`,
+          { reason: 'live_stall' }
         );
       }
     }, 1500);
@@ -1149,7 +1162,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         }
       }
 
-      const fastFailMode = hasUntriedBackup();
+      const fastFailMode = hasUntriedBackup() && !userManualStreamPickRef.current;
 
       const hls = new Hls({
         enableWorker: true,
@@ -1157,32 +1170,34 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         startFragPrefetch: true,
         autoStartLoad: true,
         startPosition: initialStartPos > 1 ? initialStartPos : -1,
-        backBufferLength: isLiveStream ? 25 : 40,
-        maxBufferLength: isLiveStream ? 45 : 180,
-        maxMaxBufferLength: isLiveStream ? 90 : 360,
-        maxBufferSize: isLiveStream ? 60 * 1000 * 1000 : 180 * 1000 * 1000,
+        backBufferLength: isLiveStream ? 20 : 40,
+        maxBufferLength: isLiveStream ? 45 : 240,
+        maxMaxBufferLength: isLiveStream ? 90 : 480,
+        maxBufferSize: isLiveStream ? 60 * 1000 * 1000 : 220 * 1000 * 1000,
         maxBufferHole: 0.5,
         highBufferWatchdogPeriod: 2,
         nudgeOffset: 0.2,
         nudgeMaxRetry: 12,
+        liveSyncDurationCount: 3,
+        liveMaxLatencyDurationCount: 10,
         startLevel: -1,
         capLevelToPlayerSize: true,
         abrEwmaDefaultEstimate: estimatedBps,
         abrEwmaFastLive: 3,
         abrEwmaSlowLive: 9,
-        abrEwmaFastVoD: 3,
-        abrEwmaSlowVoD: 9,
-        abrBandWidthFactor: 0.85,
-        abrBandWidthUpFactor: 0.7,
-        manifestLoadingTimeOut: fastFailMode ? 6500 : 14000,
-        manifestLoadingMaxRetry: fastFailMode ? 1 : 4,
-        manifestLoadingRetryDelay: 600,
-        levelLoadingTimeOut: fastFailMode ? 7000 : 14000,
-        levelLoadingMaxRetry: fastFailMode ? 1 : 5,
-        levelLoadingRetryDelay: 600,
-        fragLoadingTimeOut: fastFailMode ? 9000 : 18000,
-        fragLoadingMaxRetry: fastFailMode ? 2 : 6,
-        fragLoadingRetryDelay: 600,
+        abrEwmaFastVoD: 2.5,
+        abrEwmaSlowVoD: 8,
+        abrBandWidthFactor: 0.8,
+        abrBandWidthUpFactor: 0.65,
+        manifestLoadingTimeOut: isLiveStream ? 9000 : fastFailMode ? 6500 : 14000,
+        manifestLoadingMaxRetry: isLiveStream ? 2 : fastFailMode ? 1 : 5,
+        manifestLoadingRetryDelay: 500,
+        levelLoadingTimeOut: isLiveStream ? 9000 : fastFailMode ? 7000 : 14000,
+        levelLoadingMaxRetry: isLiveStream ? 2 : fastFailMode ? 1 : 6,
+        levelLoadingRetryDelay: 500,
+        fragLoadingTimeOut: isLiveStream ? 9000 : 18000,
+        fragLoadingMaxRetry: isLiveStream ? 2 : 8,
+        fragLoadingRetryDelay: 500,
       });
       hlsRef.current = hls;
       let lastAppliedAudioCount = 0;
@@ -1269,7 +1284,11 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
         if (!errData.fatal) return;
 
-        const canBackup = hasUntriedBackup();
+        const stayStickyMidContent =
+          !isLiveStream &&
+          !hasPreResolvedSources &&
+          (settledReady || hadPlaybackThisSessionRef.current || userManualStreamPickRef.current);
+        const canBackup = !stayStickyMidContent && hasUntriedBackup();
         const isManifestOrLevelFailure =
           details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
           details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT ||
@@ -1277,7 +1296,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           details === Hls.ErrorDetails.LEVEL_LOAD_ERROR ||
           details === Hls.ErrorDetails.LEVEL_LOAD_TIMEOUT;
 
-        // If manifest fails on startup (or auth/404 fails) and we have backups, switch fast without stalling
+        // Before playback starts, switch fast if manifest/level fails and startup backups exist
         if (canBackup && (isExpiredOrDenied || (!settledReady && isManifestOrLevelFailure))) {
           advanceOrFail(
             'Playback interrupted on Server 1. Please retry or switch to Server 2 or Server 3.',
@@ -1286,14 +1305,14 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           return;
         }
 
-        const maxNetRetries = canBackup ? 2 : 6;
+        const maxNetRetries = stayStickyMidContent ? 8 : canBackup ? 2 : isLiveStream ? 2 : 6;
         if (errData.type === Hls.ErrorTypes.NETWORK_ERROR && fatalNetRetriesRef.current < maxNetRetries && !isExpiredOrDenied) {
           fatalNetRetriesRef.current += 1;
           hls.startLoad(videoEl.currentTime > 1 ? videoEl.currentTime : -1);
           return;
         }
 
-        const maxMediaRecoveries = canBackup ? 2 : 4;
+        const maxMediaRecoveries = stayStickyMidContent ? 5 : canBackup ? 2 : isLiveStream ? 2 : 4;
         if (errData.type === Hls.ErrorTypes.MEDIA_ERROR && fatalMediaRecoveriesRef.current < maxMediaRecoveries) {
           fatalMediaRecoveriesRef.current += 1;
           hls.recoverMediaError();
@@ -1386,7 +1405,147 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     return cleanupPreview;
   }, [streamSources, activeSourceIndex]);
 
-  // Lazy frame-capture preview when hovering timeline on streams without a VTT sprite sheet
+  // Eagerly pre-warm low-bandwidth preview video & anchor keyframes once playback is ready so scrubber hover previews appear instantly
+  useEffect(() => {
+    if (isLiveStream || streamStatus !== 'ready' || thumbnailCues.length > 0) return;
+    const activeSource = streamSources[activeSourceIndex];
+    if (!activeSource?.url || !Number.isFinite(duration) || duration <= 0) return;
+
+    let cancelled = false;
+    let seedTimer: number | null = null;
+
+    const ensurePreviewElements = () => {
+      if (!previewVideoRef.current) {
+        const pv = document.createElement('video');
+        pv.muted = true;
+        pv.playsInline = true;
+        pv.preload = 'auto';
+        const kind = inferStreamType(activeSource);
+        const isDirectExtMp4 = kind === 'mp4' && /^https?:\/\//i.test(activeSource.url);
+        if (!isDirectExtMp4) pv.crossOrigin = 'anonymous';
+        previewVideoRef.current = pv;
+      }
+      if (!previewCanvasRef.current) {
+        const c = document.createElement('canvas');
+        c.width = 160;
+        c.height = 90;
+        previewCanvasRef.current = c;
+      }
+      return { pv: previewVideoRef.current, canvas: previewCanvasRef.current };
+    };
+
+    const captureFrameToCache = (pv: HTMLVideoElement, canvas: HTMLCanvasElement, bucketHint?: number): string | null => {
+      try {
+        const ctx = canvas.getContext('2d');
+        if (!ctx || pv.videoWidth === 0 || pv.videoHeight === 0 || pv.readyState < 2) return null;
+        ctx.drawImage(pv, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+        const snapped = Math.max(0, Math.min(Math.floor(duration), Math.round(pv.currentTime / 3) * 3));
+        if (previewCacheRef.current.size >= 120) {
+          const firstKey = previewCacheRef.current.keys().next().value;
+          if (typeof firstKey === 'number') previewCacheRef.current.delete(firstKey);
+        }
+        previewCacheRef.current.set(snapped, dataUrl);
+        if (typeof bucketHint === 'number') {
+          previewCacheRef.current.set(bucketHint, dataUrl);
+        }
+        return dataUrl;
+      } catch {
+        return null;
+      }
+    };
+
+    // Snapshot current main video frame immediately so cache isn't empty even at t=0
+    const mainV = videoRef.current;
+    if (mainV && mainV.readyState >= 2 && mainV.videoWidth > 0) {
+      const { canvas } = ensurePreviewElements();
+      const snappedMain = Math.max(0, Math.min(Math.floor(duration), Math.round(mainV.currentTime / 3) * 3));
+      captureFrameToCache(mainV, canvas, snappedMain);
+    }
+
+    const warmTimer = window.setTimeout(() => {
+      if (cancelled || previewInitUrlRef.current === activeSource.url) return;
+      const { pv, canvas } = ensurePreviewElements();
+      previewInitUrlRef.current = activeSource.url;
+      previewReadyRef.current = false;
+
+      const anchorBuckets = [0.06, 0.16, 0.28, 0.4, 0.52, 0.64, 0.76, 0.88, 0.95]
+        .map((p) => Math.max(0, Math.min(Math.floor(duration), Math.round((duration * p) / 3) * 3)))
+        .filter((b, i, arr) => arr.indexOf(b) === i);
+      let seedIdx = 0;
+
+      const stepSeed = () => {
+        if (cancelled || hoverActiveRef.current) return;
+        while (seedIdx < anchorBuckets.length && previewCacheRef.current.has(anchorBuckets[seedIdx])) {
+          seedIdx += 1;
+        }
+        if (seedIdx >= anchorBuckets.length) return;
+        const target = anchorBuckets[seedIdx];
+        seedIdx += 1;
+        pv.onseeked = () => {
+          if (cancelled) return;
+          captureFrameToCache(pv, canvas, target);
+          if (!hoverActiveRef.current && seedIdx < anchorBuckets.length) {
+            seedTimer = window.setTimeout(stepSeed, 180);
+          }
+        };
+        try {
+          pv.currentTime = target;
+        } catch {}
+      };
+
+      const kind = inferStreamType(activeSource);
+      if (previewHlsRef.current) {
+        try {
+          previewHlsRef.current.destroy();
+        } catch {}
+        previewHlsRef.current = null;
+      }
+      pv.onloadedmetadata = () => {
+        if (cancelled) return;
+        previewReadyRef.current = true;
+        if (hoverActiveRef.current) {
+          pv.onseeked = () => {
+            if (cancelled) return;
+            const img = captureFrameToCache(pv, canvas, pendingPreviewBucketRef.current);
+            if (img) setPreviewThumbUrl(img);
+          };
+          try {
+            pv.currentTime = pendingPreviewBucketRef.current;
+          } catch {}
+        } else {
+          seedTimer = window.setTimeout(stepSeed, 200);
+        }
+      };
+
+      if (kind === 'hls' && Hls.isSupported()) {
+        const pHls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          startLevel: 0,
+          capLevelToPlayerSize: false,
+          maxBufferLength: 2,
+          maxMaxBufferLength: 4,
+          backBufferLength: 0,
+        });
+        pHls.autoLevelCapping = 0;
+        previewHlsRef.current = pHls;
+        pHls.loadSource(activeSource.url);
+        pHls.attachMedia(pv);
+      } else {
+        pv.src = activeSource.url;
+        pv.load();
+      }
+    }, 850);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(warmTimer);
+      if (seedTimer !== null) window.clearTimeout(seedTimer);
+    };
+  }, [isLiveStream, streamStatus, thumbnailCues.length, streamSources, activeSourceIndex, duration]);
+
+  // Instant frame-capture preview when hovering timeline on streams without a VTT sprite sheet
   useEffect(() => {
     if (isLiveStream || !hoverSeek) {
       if (previewDebounceRef.current) {
@@ -1412,6 +1571,21 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       return;
     }
 
+    // Show nearest already-warmed keyframe immediately while seeking exact frame
+    let nearestKey: number | null = null;
+    let nearestDist = Infinity;
+    for (const k of previewCacheRef.current.keys()) {
+      const dist = Math.abs(k - bucket);
+      if (dist < nearestDist) {
+        nearestDist = dist;
+        nearestKey = k;
+      }
+    }
+    if (nearestKey !== null) {
+      const nearestImg = previewCacheRef.current.get(nearestKey);
+      if (nearestImg) setPreviewThumbUrl(nearestImg);
+    }
+
     if (previewDebounceRef.current) {
       window.clearTimeout(previewDebounceRef.current);
     }
@@ -1422,7 +1596,9 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         pv.muted = true;
         pv.playsInline = true;
         pv.preload = 'auto';
-        pv.crossOrigin = 'anonymous';
+        const kind = inferStreamType(activeSource);
+        const isDirectExtMp4 = kind === 'mp4' && /^https?:\/\//i.test(activeSource.url);
+        if (!isDirectExtMp4) pv.crossOrigin = 'anonymous';
         previewVideoRef.current = pv;
       }
       if (!previewCanvasRef.current) {
@@ -1442,7 +1618,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           ctx.drawImage(pv, 0, 0, canvas.width, canvas.height);
           const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
           const snapped = Math.max(0, Math.min(Math.floor(duration), Math.round(pv.currentTime / 3) * 3));
-          if (previewCacheRef.current.size >= 80) {
+          if (previewCacheRef.current.size >= 120) {
             const firstKey = previewCacheRef.current.keys().next().value;
             if (typeof firstKey === 'number') previewCacheRef.current.delete(firstKey);
           }
@@ -1485,11 +1661,13 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
             enableWorker: true,
             lowLatencyMode: false,
             startLevel: 0,
+            capLevelToPlayerSize: false,
             startPosition: pendingPreviewBucketRef.current,
             maxBufferLength: 2,
             maxMaxBufferLength: 4,
             backBufferLength: 0,
           });
+          pHls.autoLevelCapping = 0;
           previewHlsRef.current = pHls;
           pHls.loadSource(activeSource.url);
           pHls.attachMedia(pv);
@@ -1501,7 +1679,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         previewReadyRef.current = true;
         seekToPending();
       }
-    }, 120);
+    }, 20);
 
     return () => {
       if (previewDebounceRef.current) {

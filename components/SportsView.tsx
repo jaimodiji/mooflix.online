@@ -16,7 +16,8 @@ import {
   SlidersHorizontal,
   Info,
   ExternalLink,
-  Search
+  Search,
+  Globe
 } from 'lucide-react';
 import {
   APIMatch,
@@ -43,7 +44,29 @@ interface SportsViewProps {
   onPlayerActiveChange?: (active: boolean) => void;
 }
 
-type TabType = 'live' | 'upcoming' | 'channels';
+type TabType = 'live' | 'upcoming' | 'channels' | 'livetv';
+
+interface IptvStreamEntry {
+  proxyUrl: string;
+  quality?: string | null;
+}
+
+interface IptvChannelItem {
+  id: string;
+  name: string;
+  country: string;
+  categories: string[];
+  logo: string | null;
+  network?: string | null;
+  quality?: string | null;
+  streams: IptvStreamEntry[];
+}
+
+interface IptvCategoryCount {
+  id: string;
+  name: string;
+  count: number;
+}
 
 export const SportsView: React.FC<SportsViewProps> = ({
   onExploreMovies,
@@ -58,6 +81,20 @@ export const SportsView: React.FC<SportsViewProps> = ({
   const [channels, setChannels] = useState<LiveSportsChannel[]>([]);
   const [channelSearch, setChannelSearch] = useState<string>('');
   const [channelCategory, setChannelCategory] = useState<string>('all');
+
+  // IPTV-org Live TV state
+  const [iptvChannels, setIptvChannels] = useState<IptvChannelItem[]>([]);
+  const [iptvCategories, setIptvCategories] = useState<IptvCategoryCount[]>([]);
+  const [iptvTotal, setIptvTotal] = useState<number>(0);
+  const [iptvCatalogTotal, setIptvCatalogTotal] = useState<number>(0);
+  const [iptvIndiaCount, setIptvIndiaCount] = useState<number>(0);
+  const [iptvCategory, setIptvCategory] = useState<string>('all');
+  const [iptvSearchInput, setIptvSearchInput] = useState<string>('');
+  const [iptvSearchQuery, setIptvSearchQuery] = useState<string>('');
+  const [iptvLoading, setIptvLoading] = useState<boolean>(false);
+  const [iptvLoadingMore, setIptvLoadingMore] = useState<boolean>(false);
+  const [iptvError, setIptvError] = useState<string | null>(null);
+  const [brokenLogos, setBrokenLogos] = useState<Record<string, boolean>>({});
 
   const [vodCategories, setVodCategories] = useState<PPVVodCategory[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -126,6 +163,59 @@ export const SportsView: React.FC<SportsViewProps> = ({
   useEffect(() => {
     loadSportsData();
   }, [loadSportsData]);
+
+  // Debounce Live TV search query
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setIptvSearchQuery(iptvSearchInput.trim());
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [iptvSearchInput]);
+
+  // Fetch IPTV-org Live TV directory on demand
+  const loadIptvChannels = useCallback(
+    async (offsetVal = 0, append = false) => {
+      if (append) setIptvLoadingMore(true);
+      else setIptvLoading(true);
+      setIptvError(null);
+
+      try {
+        const params = new URLSearchParams({
+          category: iptvCategory,
+          limit: '84',
+          offset: String(offsetVal),
+        });
+        if (iptvSearchQuery) params.set('q', iptvSearchQuery);
+        const res = await fetch(`/api/iptv/channels?${params.toString()}`);
+        const data = await res.json();
+        if (!res.ok || !data?.success) {
+          throw new Error(data?.error || 'Could not load Live TV directory');
+        }
+        const incoming: IptvChannelItem[] = Array.isArray(data.channels) ? data.channels : [];
+        setIptvChannels((prev) => (append ? [...prev, ...incoming] : incoming));
+        setIptvTotal(Number(data.total) || 0);
+        setIptvCatalogTotal(Number(data.totalCatalog) || Number(data.total) || 0);
+        setIptvIndiaCount(Number(data.indiaCount) || 0);
+        if (Array.isArray(data.categories) && data.categories.length > 0) {
+          setIptvCategories(data.categories);
+        }
+      } catch (err: any) {
+        if (!append) {
+          setIptvError(err?.message || 'Live TV directory unavailable right now.');
+        }
+      } finally {
+        setIptvLoading(false);
+        setIptvLoadingMore(false);
+      }
+    },
+    [iptvCategory, iptvSearchQuery]
+  );
+
+  useEffect(() => {
+    if (activeTab === 'livetv') {
+      loadIptvChannels(0, false);
+    }
+  }, [activeTab, loadIptvChannels]);
 
   // Auto-refresh match status every 90s only when tab is active
   useEffect(() => {
@@ -301,6 +391,37 @@ export const SportsView: React.FC<SportsViewProps> = ({
     handleOpenStream(fakeMatch);
   };
 
+  // Handle clicking an IPTV-org Live TV Channel -> Always opens in CustomHlsPlayer
+  const handleSelectIptvChannel = (ch: IptvChannelItem) => {
+    const matchId = `iptv-${ch.id.replace(/^iptv-/, '')}`;
+    const streams = ch.streams || [];
+    const primaryCat = ch.categories?.[0]
+      ? ch.categories[0].charAt(0).toUpperCase() + ch.categories[0].slice(1)
+      : 'Live TV';
+    const fakeMatch: APIMatch = {
+      id: matchId,
+      title: ch.name,
+      category: primaryCat,
+      date: Date.now(),
+      poster: ch.logo || undefined,
+      popular: true,
+      sources: streams.map((_, idx) => ({ source: `Server ${idx + 1}`, id: `${matchId}-${idx + 1}` })),
+      league: ch.network || (ch.country && ch.country !== 'INT' ? `Live TV • ${ch.country}` : 'Live TV'),
+      venue: primaryCat,
+      rawOnDemandStream: { id: matchId, always_live: true, status: 'live' } as any,
+      _streamSources: streams.map((s, idx) => ({
+        id: `${matchId}-s${idx + 1}`,
+        streamNo: idx + 1,
+        language: ch.country && ch.country !== 'INT' ? ch.country : 'Live',
+        hd: Boolean(s.quality && (s.quality.includes('1080') || s.quality.includes('720') || s.quality.includes('4K'))),
+        embedUrl: s.proxyUrl,
+        source: `Server ${idx + 1}`,
+        serverName: `Server ${idx + 1}`,
+      })),
+    };
+    handleOpenStream(fakeMatch);
+  };
+
   // Synchronize on browser Back / Forward buttons
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -411,14 +532,15 @@ export const SportsView: React.FC<SportsViewProps> = ({
 
       <div className="max-w-[1750px] mx-auto space-y-4 md:space-y-6 relative z-10">
         
-        {/* 1. TOP MAIN FILTER BUTTONS ROW: Live, Upcoming, 24/7 Streams (Only 3 buttons, without counts) */}
+        {/* 1. TOP MAIN FILTER BUTTONS ROW: Live, Upcoming, 24/7 Streams, Live TV */}
         <div className="flex items-center justify-between gap-2 sm:gap-3 pt-1">
-          {/* iOS 27 Segmented Action Pills */}
+          {/* Segmented Action Strip */}
           <div className="p-1 sm:p-1.5 rounded-full bg-white/[0.06] backdrop-blur-3xl border border-white/15 flex items-center gap-1 sm:gap-1.5 shadow-[inset_0_1px_1px_rgba(255,255,255,0.2),0_8px_32px_rgba(0,0,0,0.5)] overflow-x-auto no-scrollbar shrink min-w-0 max-w-full">
             {[
               { id: 'live', label: 'Live', icon: Radio, highlight: true },
               { id: 'upcoming', label: 'Upcoming', icon: Clock },
               { id: 'channels', label: '24/7 Streams', icon: Tv },
+              { id: 'livetv', label: 'Live TV', icon: Globe },
             ].map((tab) => {
               const isActive = activeTab === tab.id;
               const IconComp = tab.icon;
@@ -426,13 +548,13 @@ export const SportsView: React.FC<SportsViewProps> = ({
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id as TabType)}
-                  className={`px-3.5 sm:px-5 py-1.5 sm:py-2.5 rounded-full text-xs sm:text-sm font-bold transition-all flex items-center gap-1.5 sm:gap-2 cursor-pointer shrink-0 select-none ${
+                  className={`min-h-[38px] sm:min-h-[42px] px-3 sm:px-5 py-1.5 sm:py-2 rounded-full text-xs sm:text-sm font-bold transition-all flex items-center gap-1.5 sm:gap-2 cursor-pointer shrink-0 whitespace-nowrap select-none ${
                     isActive
-                      ? 'bg-white text-black shadow-[0_4px_20px_rgba(255,255,255,0.45)] scale-[1.02]'
+                      ? 'bg-white text-black shadow-[0_4px_20px_rgba(255,255,255,0.45)]'
                       : 'text-neutral-300 hover:text-white hover:bg-white/10'
                   }`}
                 >
-                  <IconComp size={14} className={isActive ? 'text-black' : tab.highlight ? 'text-red-400 animate-pulse' : 'text-neutral-400'} />
+                  <IconComp size={14} className={isActive ? 'text-black' : tab.highlight ? 'text-red-400' : 'text-neutral-400'} />
                   <span>{tab.label}</span>
                 </button>
               );
@@ -441,82 +563,84 @@ export const SportsView: React.FC<SportsViewProps> = ({
 
           {/* Refresh Action */}
           <button
-            onClick={() => loadSportsData(true)}
-            disabled={refreshing}
-            title="Refresh Stream Schedule"
-            className="p-2 sm:px-3 sm:py-2 rounded-full bg-white/[0.06] hover:bg-white/15 active:scale-95 text-white text-xs font-bold border border-white/15 transition-all flex items-center gap-1.5 cursor-pointer shadow-md shrink-0"
+            onClick={() => (activeTab === 'livetv' ? loadIptvChannels(0, false) : loadSportsData(true))}
+            disabled={refreshing || iptvLoading}
+            title="Refresh Channels & Schedule"
+            className="min-h-[38px] sm:min-h-[42px] px-3 py-2 rounded-full bg-white/[0.06] hover:bg-white/15 active:scale-95 text-white text-xs font-bold border border-white/15 transition-all flex items-center gap-1.5 cursor-pointer shadow-md shrink-0 whitespace-nowrap"
           >
-            <RefreshCw size={14} className={refreshing ? 'animate-spin text-red-400' : ''} />
+            <RefreshCw size={14} className={refreshing || iptvLoading ? 'animate-spin text-red-400' : ''} />
             <span className="hidden sm:inline">Refresh</span>
           </button>
         </div>
 
-        {/* 2. GAMES GENRES ROW WITH LOCKED VERTICAL SLIDE ARROWS (Fixed without shifting down) */}
-        <div className="relative group/genres pt-1">
-          {/* Left Slide Button (Vertically centered & fixed) */}
-          {showCatLeftArrow && (
-            <div className="absolute left-0 inset-y-0 z-20 flex items-center pr-3 bg-gradient-to-r from-[#07070d] via-[#07070d]/90 to-transparent pointer-events-none">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  scrollCategories('left');
-                }}
-                aria-label="Slide Left"
-                className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-black/90 hover:bg-black active:scale-95 text-white border border-white/25 shadow-xl flex items-center justify-center transition-all cursor-pointer pointer-events-auto"
-              >
-                <ChevronLeft size={18} />
-              </button>
-            </div>
-          )}
-
-          {/* Right Slide Button (Vertically centered & fixed) */}
-          {showCatRightArrow && (
-            <div className="absolute right-0 inset-y-0 z-20 flex items-center pl-3 bg-gradient-to-l from-[#07070d] via-[#07070d]/90 to-transparent pointer-events-none">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  scrollCategories('right');
-                }}
-                aria-label="Slide Right"
-                className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-black/90 hover:bg-black active:scale-95 text-white border border-white/25 shadow-xl flex items-center justify-center transition-all cursor-pointer pointer-events-auto"
-              >
-                <ChevronRight size={18} />
-              </button>
-            </div>
-          )}
-
-          {/* Scrollable Category Row */}
-          <div
-            ref={categoryScrollRef}
-            onScroll={checkCategoryArrows}
-            className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1.5 px-1 scroll-smooth"
-          >
-            {sportGenres.map((cat) => {
-              const isSelected = selectedCategory === cat.id;
-              return (
+        {/* 2. GAMES GENRES ROW WITH LOCKED VERTICAL SLIDE ARROWS (Hidden on Live TV directory) */}
+        {activeTab !== 'livetv' && (
+          <div className="relative group/genres pt-1">
+            {/* Left Slide Button (Vertically centered & fixed) */}
+            {showCatLeftArrow && (
+              <div className="absolute left-0 inset-y-0 z-20 flex items-center pr-3 bg-gradient-to-r from-[#07070d] via-[#07070d]/90 to-transparent pointer-events-none">
                 <button
-                  key={cat.id}
-                  onClick={() => setSelectedCategory(cat.id)}
-                  className={`px-3.5 py-1.5 sm:py-2 rounded-full text-xs font-bold transition-all flex items-center gap-1.5 shrink-0 border cursor-pointer select-none ${
-                    isSelected
-                      ? 'bg-red-600 text-white border-red-500 shadow-[0_0_16px_rgba(229,9,20,0.5)]'
-                      : 'bg-white/[0.05] hover:bg-white/[0.12] text-neutral-300 hover:text-white border-white/15 backdrop-blur-md'
-                  }`}
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    scrollCategories('left');
+                  }}
+                  aria-label="Slide Left"
+                  className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-black/90 hover:bg-black active:scale-95 text-white border border-white/25 shadow-xl flex items-center justify-center transition-all cursor-pointer pointer-events-auto"
                 >
-                  <span>{cat.icon || '🏆'}</span>
-                  <span>{cat.name}</span>
+                  <ChevronLeft size={18} />
                 </button>
-              );
-            })}
+              </div>
+            )}
+
+            {/* Right Slide Button (Vertically centered & fixed) */}
+            {showCatRightArrow && (
+              <div className="absolute right-0 inset-y-0 z-20 flex items-center pl-3 bg-gradient-to-l from-[#07070d] via-[#07070d]/90 to-transparent pointer-events-none">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    scrollCategories('right');
+                  }}
+                  aria-label="Slide Right"
+                  className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-black/90 hover:bg-black active:scale-95 text-white border border-white/25 shadow-xl flex items-center justify-center transition-all cursor-pointer pointer-events-auto"
+                >
+                  <ChevronRight size={18} />
+                </button>
+              </div>
+            )}
+
+            {/* Scrollable Category Row */}
+            <div
+              ref={categoryScrollRef}
+              onScroll={checkCategoryArrows}
+              className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1.5 px-1 scroll-smooth"
+            >
+              {sportGenres.map((cat) => {
+                const isSelected = selectedCategory === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    onClick={() => setSelectedCategory(cat.id)}
+                    className={`px-3.5 py-1.5 sm:py-2 rounded-full text-xs font-bold transition-all flex items-center gap-1.5 shrink-0 whitespace-nowrap border cursor-pointer select-none ${
+                      isSelected
+                        ? 'bg-red-600 text-white border-red-500 shadow-[0_0_16px_rgba(229,9,20,0.5)]'
+                        : 'bg-white/[0.05] hover:bg-white/[0.12] text-neutral-300 hover:text-white border-white/15 backdrop-blur-md'
+                    }`}
+                  >
+                    <span>{cat.icon || '🏆'}</span>
+                    <span>{cat.name}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
+        )}
 
         {/* 3. MAIN CONTENT AREA */}
-        {loading ? (
+        {loading && activeTab !== 'livetv' ? (
           /* Loading Skeletons */
           <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-4 md:gap-6 pt-2">
             {Array.from({ length: 8 }).map((_, i) => (
@@ -775,6 +899,246 @@ export const SportsView: React.FC<SportsViewProps> = ({
                   </div>
                 ))}
               </div>
+            )}
+          </div>
+        ) : activeTab === 'livetv' ? (
+          /* GLOBAL LIVE TV SECTION (iptv-org.github.io playing natively in CustomHlsPlayer) */
+          <div className="space-y-4 pt-1">
+            {/* Header & Search */}
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-white/[0.04] p-3 sm:p-4 rounded-2xl border border-white/10 backdrop-blur-xl">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-red-600/20 border border-red-500/30 flex items-center justify-center text-red-400 shrink-0">
+                  <Globe size={18} />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm sm:text-base md:text-lg font-black text-white tracking-tight truncate">
+                    Live TV Channels
+                  </h2>
+                  <p className="text-[11px] text-neutral-400 truncate">
+                    {iptvCatalogTotal > 0
+                      ? `${iptvCatalogTotal.toLocaleString()} live channels worldwide • Plays directly in custom player`
+                      : 'Global live TV channels • Plays directly in custom player'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="relative w-full sm:w-72 md:w-80 shrink-0">
+                <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+                <input
+                  type="text"
+                  value={iptvSearchInput}
+                  onChange={(e) => setIptvSearchInput(e.target.value)}
+                  placeholder="Search Live TV (Star, Sony, BBC, News, IN)..."
+                  className="w-full min-h-[40px] pl-9 pr-8 py-2 rounded-xl bg-white/[0.07] border border-white/15 focus:border-red-500/70 focus:bg-white/[0.11] text-xs text-white placeholder-neutral-500 outline-none transition-all"
+                />
+                {iptvSearchInput && (
+                  <button
+                    type="button"
+                    onClick={() => setIptvSearchInput('')}
+                    aria-label="Clear Live TV search"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white p-1 rounded-full hover:bg-white/10 cursor-pointer"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Category Filters */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1">
+              {[
+                { id: 'all', name: 'All', count: iptvCatalogTotal },
+                { id: 'india', name: 'India', count: iptvIndiaCount },
+                ...iptvCategories.slice(0, 12),
+              ]
+                .filter((cat, idx, arr) => arr.findIndex((c) => c.id === cat.id) === idx)
+                .map((cat) => {
+                  const isSelected = iptvCategory === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setIptvCategory(cat.id)}
+                      className={`min-h-[36px] px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 shrink-0 ${
+                        isSelected
+                          ? 'bg-red-600 text-white border border-red-500'
+                          : 'bg-white/[0.05] hover:bg-white/[0.11] text-neutral-300 hover:text-white border border-white/[0.08]'
+                      }`}
+                    >
+                      <span>{cat.name}</span>
+                      {cat.count > 0 && (
+                        <span className={`text-[10px] tabular-nums ${isSelected ? 'text-white/85' : 'text-neutral-400'}`}>
+                          {cat.count.toLocaleString()}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+            </div>
+
+            {/* Status Summary */}
+            <div className="flex items-center justify-between text-xs text-neutral-400 px-1">
+              <span>
+                Showing <strong className="text-white tabular-nums">{iptvChannels.length}</strong> of{' '}
+                <span className="tabular-nums">{iptvTotal.toLocaleString()}</span> channels
+              </span>
+              {(iptvSearchInput || iptvCategory !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIptvSearchInput('');
+                    setIptvSearchQuery('');
+                    setIptvCategory('all');
+                  }}
+                  className="text-red-400 hover:text-red-300 font-medium underline cursor-pointer"
+                >
+                  Reset filters
+                </button>
+              )}
+            </div>
+
+            {/* Live TV Channel Grid */}
+            {iptvLoading ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5 sm:gap-3.5 md:gap-4">
+                {Array.from({ length: 12 }).map((_, i) => (
+                  <div
+                    key={i}
+                    className="rounded-2xl bg-white/[0.04] border border-white/10 aspect-[4/3] animate-pulse p-3 flex flex-col justify-between"
+                  >
+                    <div className="w-full h-20 rounded-xl bg-white/5" />
+                    <div className="space-y-1.5 mt-2">
+                      <div className="h-3.5 bg-white/10 rounded w-3/4" />
+                      <div className="h-2.5 bg-white/5 rounded w-1/2" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : iptvError ? (
+              <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-10 text-center text-neutral-400 max-w-md mx-auto space-y-3">
+                <Globe size={32} className="mx-auto text-neutral-500" />
+                <p className="text-sm font-semibold text-white">Unable to load Live TV directory</p>
+                <p className="text-xs text-neutral-400">{iptvError}</p>
+                <button
+                  type="button"
+                  onClick={() => loadIptvChannels(0, false)}
+                  className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition cursor-pointer"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : iptvChannels.length === 0 ? (
+              <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-10 text-center text-neutral-400 max-w-md mx-auto space-y-3">
+                <Tv size={32} className="mx-auto text-neutral-500" />
+                <p className="text-sm font-semibold text-white">No Live TV channels found</p>
+                <p className="text-xs text-neutral-400">Try another search or switch category.</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIptvSearchInput('');
+                    setIptvSearchQuery('');
+                    setIptvCategory('all');
+                  }}
+                  className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition cursor-pointer"
+                >
+                  Show All Channels
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5 sm:gap-3.5 md:gap-4">
+                  {iptvChannels.map((ch) => {
+                    const primaryCat = ch.categories?.[0]
+                      ? ch.categories[0].charAt(0).toUpperCase() + ch.categories[0].slice(1)
+                      : 'Live TV';
+                    const logoFailed = !ch.logo || brokenLogos[ch.id];
+                    const initials = ch.name
+                      .replace(/[^a-zA-Z0-9\s]/g, ' ')
+                      .trim()
+                      .split(/\s+/)
+                      .slice(0, 2)
+                      .map((w) => w[0]?.toUpperCase() || '')
+                      .join('') || 'TV';
+
+                    return (
+                      <div
+                        key={`iptv-${ch.id}`}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => handleSelectIptvChannel(ch)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleSelectIptvChannel(ch);
+                          }
+                        }}
+                        className="group relative rounded-2xl bg-[#0e0f18]/85 hover:bg-[#161827] border border-white/[0.1] hover:border-white/25 transition-all duration-200 cursor-pointer touch-manipulation active:scale-[0.98] flex flex-col justify-between overflow-hidden"
+                      >
+                        <div className="relative aspect-[16/10] w-full bg-[#121420] flex items-center justify-center p-4 overflow-hidden">
+                          {!logoFailed && ch.logo ? (
+                            <img
+                              src={ch.logo}
+                              alt={ch.name}
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                              onError={() =>
+                                setBrokenLogos((prev) => (prev[ch.id] ? prev : { ...prev, [ch.id]: true }))
+                              }
+                              className="max-h-full max-w-full object-contain group-hover:scale-105 transition-transform duration-300"
+                            />
+                          ) : (
+                            <div className="w-12 h-12 rounded-xl bg-white/[0.06] border border-white/10 flex items-center justify-center text-sm font-black tracking-wide text-white/80">
+                              {initials}
+                            </div>
+                          )}
+
+                          <div className="absolute top-2 left-2 text-[10px] font-bold uppercase tracking-wider text-white/80 bg-black/65 px-1.5 py-0.5 rounded">
+                            {ch.country}
+                          </div>
+
+                          {ch.quality && (
+                            <div className="absolute top-2 right-2 text-[10px] font-mono text-neutral-300 bg-black/65 px-1.5 py-0.5 rounded">
+                              {ch.quality}
+                            </div>
+                          )}
+
+                          <div className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                            <div className="w-10 h-10 rounded-full bg-white text-black flex items-center justify-center shadow-lg">
+                              <Play size={16} className="fill-black translate-x-0.5" />
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="p-2.5 sm:p-3 flex flex-col gap-1">
+                          <h3 className="text-white text-xs sm:text-sm font-bold leading-snug line-clamp-1 group-hover:text-red-400 transition-colors">
+                            {ch.name}
+                          </h3>
+                          <div className="flex items-center justify-between gap-2 text-[10px] sm:text-[11px] text-neutral-400">
+                            <span className="truncate">{ch.network || primaryCat}</span>
+                            <span className="shrink-0 tabular-nums text-neutral-500">
+                              {ch.streams.length > 1 ? `${ch.streams.length} feeds` : 'Live'}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {iptvChannels.length < iptvTotal && (
+                  <div className="flex justify-center pt-3">
+                    <button
+                      type="button"
+                      disabled={iptvLoadingMore}
+                      onClick={() => loadIptvChannels(iptvChannels.length, true)}
+                      className="min-h-[42px] px-6 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/15 text-xs sm:text-sm font-bold text-white transition cursor-pointer disabled:opacity-50"
+                    >
+                      {iptvLoadingMore
+                        ? 'Loading more...'
+                        : `Load More Channels (${(iptvTotal - iptvChannels.length).toLocaleString()} left)`}
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
         ) : (

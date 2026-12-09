@@ -58,7 +58,8 @@ function extractOndemandStreamId(match: APIMatch, sources: StreamSource[]): stri
   if (
     match.id &&
     !String(match.id).startsWith('channel-') &&
-    !String(match.id).startsWith('vod-')
+    !String(match.id).startsWith('vod-') &&
+    !String(match.id).startsWith('iptv-')
   ) {
     return String(match.id).trim();
   }
@@ -487,6 +488,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
           </div>
         ) : isDirectHls ? (
           <CustomHlsPlayer
+            key={`sport-custom-${selectedStreamIndex}-${currentStream?.id || ''}`}
             tmdbId={`sport-${match.id}`}
             title={match.title}
             mediaType="movie"
@@ -500,6 +502,9 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
             onStreamReady={() => {
               setLoading(false);
               setStreamTimedOut(false);
+            }}
+            onStreamUnavailable={() => {
+              advanceToNextServer();
             }}
           />
         ) : (
