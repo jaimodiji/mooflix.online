@@ -92,7 +92,7 @@ export const LiveSportsRow: React.FC<LiveSportsRowProps> = ({ onSeeAllSports }) 
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-base sm:text-lg md:text-xl font-extrabold text-white tracking-tight">
-                Live Sports & Matches
+                Sports &amp; Live TV
               </h2>
               {liveMatchesCount > 0 ? (
                 <span className="px-2.5 py-0.5 rounded-full bg-red-600/20 border border-red-500/40 text-red-400 text-[10px] font-black tracking-wide animate-pulse">
@@ -105,7 +105,7 @@ export const LiveSportsRow: React.FC<LiveSportsRowProps> = ({ onSeeAllSports }) 
               )}
             </div>
             <p className="text-[11px] sm:text-xs text-neutral-400 hidden sm:block">
-              Football, Cricket, NFL, NBA, MLB, Motorsports & Fight live streams with Indian Standard Time (IST)
+              Football, Cricket, NFL, NBA, MLB, Motorsports & Live TV channels with Indian Standard Time (IST)
             </p>
           </div>
         </div>
@@ -113,9 +113,9 @@ export const LiveSportsRow: React.FC<LiveSportsRowProps> = ({ onSeeAllSports }) 
         <button
           type="button"
           onClick={onSeeAllSports}
-          className="flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-bold text-red-400 hover:text-red-300 transition-all border border-white/5 hover:border-white/10 cursor-pointer group select-none active:scale-95"
+          className="flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-bold text-red-400 hover:text-red-300 transition-all border border-white/5 hover:border-white/10 cursor-pointer group select-none active:scale-95 whitespace-nowrap shrink-0"
         >
-          <span>All Sports Hub</span>
+          <span>Sports &amp; Live TV</span>
           <ChevronRight size={15} className="group-hover:translate-x-0.5 transition-transform" />
         </button>
       </div>

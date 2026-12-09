@@ -21,7 +21,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     { id: 'movies', label: 'Movies', icon: Film },
     { id: 'series', label: 'Shows', icon: Tv },
     { id: 'anime', label: 'Anime', icon: Flame },
-    { id: 'sports', label: 'Sports', icon: Trophy },
+    { id: 'sports', label: 'Sports & Live TV', icon: Trophy },
   ];
 
   return (
@@ -40,7 +40,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
               key={item.id}
               type="button"
               onClick={handleClick}
-              className={`relative flex flex-col items-center justify-center py-1 px-1.5 sm:px-2.5 rounded-full transition-all duration-200 cursor-pointer select-none active:scale-90 touch-manipulation ${
+              className={`relative flex flex-col items-center justify-center py-1 px-1 sm:px-2.5 rounded-full transition-all duration-200 cursor-pointer select-none active:scale-90 touch-manipulation ${
                 isActive 
                   ? 'text-white bg-white/12 border border-white/25 shadow-[0_2px_12px_rgba(255,255,255,0.08)] scale-[1.02]' 
                   : 'text-neutral-400 hover:text-white hover:bg-white/5 border border-transparent hover:border-white/10 active:bg-white/10'
@@ -58,7 +58,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                   }`}
                 />
               </div>
-              <span className={`text-[9.5px] sm:text-[11px] font-semibold tracking-tight transition-colors duration-200 mt-0.5 ${
+              <span className={`text-[9px] sm:text-[10.5px] font-semibold tracking-tight whitespace-nowrap transition-colors duration-200 mt-0.5 ${
                 isActive ? 'text-white font-bold' : 'text-neutral-400'
               }`}>
                 {item.label}

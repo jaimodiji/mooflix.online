@@ -72,11 +72,11 @@ const Footer: React.FC<FooterProps> = ({ onOpenPage, onNavigateTab }) => {
               </li>
               <li>
                 <a 
-                  href="/sports" 
+                  href="/sports-live-tv" 
                   onClick={(e) => { e.preventDefault(); onNavigateTab?.('sports'); }} 
                   className="hover:text-white transition-colors cursor-pointer text-left block"
                 >
-                  Live Sports &amp; Cricket
+                  Sports &amp; Live TV
                 </a>
               </li>
               <li>

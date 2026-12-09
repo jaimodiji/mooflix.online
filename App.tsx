@@ -113,7 +113,7 @@ const App: React.FC = () => {
     if (firstSegment === 'series' || firstSegment === 'shows' || firstSegment === 'tv') return 'series';
     if (firstSegment === 'anime') return 'anime';
     if (firstSegment === 'watchlist') return 'watchlist';
-    if (firstSegment === 'sports' || firstSegment === 'sport' || firstSegment === 'live') return 'sports';
+    if (firstSegment === 'sports-live-tv' || firstSegment === 'sports-and-live-tv' || firstSegment === 'sports' || firstSegment === 'sport' || firstSegment === 'live') return 'sports';
     return 'home';
   });
   const HOME_LS_KEY = 'moflix_ls_home_v5';
@@ -390,7 +390,7 @@ const App: React.FC = () => {
       setActiveTab('anime');
     } else if (firstSegment === 'watchlist') {
       setActiveTab('watchlist');
-    } else if (firstSegment === 'sports' || firstSegment === 'sport' || firstSegment === 'live') {
+    } else if (firstSegment === 'sports-live-tv' || firstSegment === 'sports-and-live-tv' || firstSegment === 'sports' || firstSegment === 'sport' || firstSegment === 'live') {
       setActiveTab('sports');
     }
   }, []);
@@ -483,9 +483,9 @@ const App: React.FC = () => {
           path: '/anime',
         },
         sports: {
-          title: 'Watch Live Cricket, Football & 24/7 Sports Streams Free | MooFlix',
-          desc: 'Watch live IPL, T20 Cricket, Football, F1, UFC, and 24/7 HD sports streams free on MooFlix.',
-          path: '/sports',
+          title: 'Sports & Live TV — Live Cricket, Football, 24/7 Streams & Global TV | MooFlix',
+          desc: 'Watch Sports & Live TV free on MooFlix including live cricket, football, UFC, F1, 24/7 sports channels, and global Live TV.',
+          path: '/sports-live-tv',
         },
         watchlist: {
           title: 'My Watchlist | MooFlix',
@@ -507,14 +507,16 @@ const App: React.FC = () => {
       const isDirectDeepLink = Boolean(currentPath.match(/^\/(movie|series|tv|shows|watch|blog)\/.+/));
       if (!isDirectDeepLink) {
         const pathSegments = currentPath.replace(/^\//, '').split('/').filter(Boolean);
-        const urlTab = pathSegments[0]?.toLowerCase() || 'home';
+        const rawFirst = pathSegments[0]?.toLowerCase() || 'home';
+        const urlTab = (rawFirst === 'sports-live-tv' || rawFirst === 'sports-and-live-tv' || rawFirst === 'sports' || rawFirst === 'sport' || rawFirst === 'live') ? 'sports' : rawFirst;
         const isHomeUrl = currentPath === '/' || currentPath === '' || urlTab === 'home';
 
         if (isHomeUrl) {
           window.history.replaceState({ root: 'moflix_app', tab: 'home', isGuard: true }, '', '/');
           window.history.pushState({ root: 'moflix_app', tab: 'home', isHome: true }, '', '/');
         } else {
-          window.history.replaceState({ root: 'moflix_app', tab: urlTab }, '', currentPath);
+          const normalizedPath = urlTab === 'sports' ? '/sports-live-tv' : currentPath;
+          window.history.replaceState({ root: 'moflix_app', tab: urlTab }, '', normalizedPath);
         }
       }
     }
@@ -978,7 +980,8 @@ const App: React.FC = () => {
       window.history.pushState({ root: 'moflix_app', tab: 'home' }, '', '/');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else {
-      window.history.pushState({ root: 'moflix_app', tab }, '', `/${tab}`);
+      const targetPath = tab === 'sports' ? '/sports-live-tv' : `/${tab}`;
+      window.history.pushState({ root: 'moflix_app', tab }, '', targetPath);
       setActiveTab(tab);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }

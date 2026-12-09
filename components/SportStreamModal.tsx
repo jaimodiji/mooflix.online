@@ -278,7 +278,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     }
     onClose();
     if (typeof window !== 'undefined') {
-      window.history.replaceState({ root: 'moflix_app', tab: 'sports' }, '', '/sports');
+      window.history.replaceState({ root: 'moflix_app', tab: 'sports' }, '', '/sports-live-tv');
     }
   }, [onClose]);
 
@@ -401,7 +401,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
         <button
           type="button"
           onClick={handleClose}
-          aria-label="Back to Sports"
+          aria-label="Back to Sports & Live TV"
           title="Back"
           style={{
             top: 'max(8px, env(safe-area-inset-top, 8px))',

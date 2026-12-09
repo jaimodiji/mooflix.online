@@ -358,12 +358,12 @@ export const SportsView: React.FC<SportsViewProps> = ({
     }
   }, []);
 
-  // Close Stream Player & restore /sports URL cleanly
+  // Close Stream Player & restore /sports-live-tv URL cleanly
   const handleCloseStream = useCallback(() => {
     setActiveMatch(null);
     if (typeof window !== 'undefined') {
-      window.history.replaceState({ root: 'moflix_app', tab: 'sports' }, '', '/sports');
-      document.title = 'Live Sports & Matches - MooFlix';
+      window.history.replaceState({ root: 'moflix_app', tab: 'sports' }, '', '/sports-live-tv');
+      document.title = 'Sports & Live TV - MooFlix';
     }
   }, []);
 
@@ -532,45 +532,64 @@ export const SportsView: React.FC<SportsViewProps> = ({
 
       <div className="max-w-[1750px] mx-auto space-y-4 md:space-y-6 relative z-10">
         
-        {/* 1. TOP MAIN FILTER BUTTONS ROW: Live, Upcoming, 24/7 Streams, Live TV */}
-        <div className="flex items-center justify-between gap-2 sm:gap-3 pt-1">
-          {/* Segmented Action Strip */}
-          <div className="p-1 sm:p-1.5 rounded-full bg-white/[0.06] backdrop-blur-3xl border border-white/15 flex items-center gap-1 sm:gap-1.5 shadow-[inset_0_1px_1px_rgba(255,255,255,0.2),0_8px_32px_rgba(0,0,0,0.5)] overflow-x-auto no-scrollbar shrink min-w-0 max-w-full">
-            {[
-              { id: 'live', label: 'Live', icon: Radio, highlight: true },
-              { id: 'upcoming', label: 'Upcoming', icon: Clock },
-              { id: 'channels', label: '24/7 Streams', icon: Tv },
-              { id: 'livetv', label: 'Live TV', icon: Globe },
-            ].map((tab) => {
-              const isActive = activeTab === tab.id;
-              const IconComp = tab.icon;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => setActiveTab(tab.id as TabType)}
-                  className={`min-h-[38px] sm:min-h-[42px] px-3 sm:px-5 py-1.5 sm:py-2 rounded-full text-xs sm:text-sm font-bold transition-all flex items-center gap-1.5 sm:gap-2 cursor-pointer shrink-0 whitespace-nowrap select-none ${
-                    isActive
-                      ? 'bg-white text-black shadow-[0_4px_20px_rgba(255,255,255,0.45)]'
-                      : 'text-neutral-300 hover:text-white hover:bg-white/10'
-                  }`}
-                >
-                  <IconComp size={14} className={isActive ? 'text-black' : tab.highlight ? 'text-red-400' : 'text-neutral-400'} />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
+        {/* 1. PAGE TITLE & ALL 4 VISIBLE MODE BUTTONS (Live, Upcoming, 24/7 Streams, Live TV) */}
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 pt-1">
+          <div className="flex items-center justify-between gap-3">
+            <h1 className="text-lg sm:text-xl md:text-2xl font-black text-white tracking-tight whitespace-nowrap">
+              Sports &amp; Live TV
+            </h1>
+
+            <button
+              onClick={() => (activeTab === 'livetv' ? loadIptvChannels(0, false) : loadSportsData(true))}
+              disabled={refreshing || iptvLoading}
+              title="Refresh Channels & Schedule"
+              className="lg:hidden min-h-[38px] px-3 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/15 active:scale-95 text-white text-xs font-bold border border-white/15 transition-all flex items-center gap-1.5 cursor-pointer shadow-md shrink-0 whitespace-nowrap"
+            >
+              <RefreshCw size={14} className={refreshing || iptvLoading ? 'animate-spin text-red-400' : ''} />
+              <span>Refresh</span>
+            </button>
           </div>
 
-          {/* Refresh Action */}
-          <button
-            onClick={() => (activeTab === 'livetv' ? loadIptvChannels(0, false) : loadSportsData(true))}
-            disabled={refreshing || iptvLoading}
-            title="Refresh Channels & Schedule"
-            className="min-h-[38px] sm:min-h-[42px] px-3 py-2 rounded-full bg-white/[0.06] hover:bg-white/15 active:scale-95 text-white text-xs font-bold border border-white/15 transition-all flex items-center gap-1.5 cursor-pointer shadow-md shrink-0 whitespace-nowrap"
-          >
-            <RefreshCw size={14} className={refreshing || iptvLoading ? 'animate-spin text-red-400' : ''} />
-            <span className="hidden sm:inline">Refresh</span>
-          </button>
+          <div className="flex items-center justify-between lg:justify-end gap-2.5 sm:gap-3 w-full lg:w-auto">
+            {/* Segmented Mode Buttons — 2x2 on narrow mobile so all 4 are visible at once, single row on sm+ */}
+            <div className="grid grid-cols-2 sm:inline-flex sm:flex-nowrap items-center gap-1.5 p-1.5 rounded-2xl sm:rounded-full bg-white/[0.06] backdrop-blur-3xl border border-white/15 shadow-[inset_0_1px_1px_rgba(255,255,255,0.2),0_8px_32px_rgba(0,0,0,0.5)] w-full sm:w-auto">
+              {[
+                { id: 'live', label: 'Live', icon: Radio, highlight: true },
+                { id: 'upcoming', label: 'Upcoming', icon: Clock },
+                { id: 'channels', label: '24/7 Streams', icon: Tv },
+                { id: 'livetv', label: 'Live TV', icon: Globe },
+              ].map((tab) => {
+                const isActive = activeTab === tab.id;
+                const IconComp = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id as TabType)}
+                    className={`min-h-[40px] px-3 sm:px-4.5 py-1.5 sm:py-2 rounded-xl sm:rounded-full text-xs sm:text-sm font-bold transition-all flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer shrink-0 whitespace-nowrap select-none ${
+                      isActive
+                        ? 'bg-white text-black shadow-[0_4px_20px_rgba(255,255,255,0.45)]'
+                        : 'text-neutral-300 hover:text-white hover:bg-white/10'
+                    }`}
+                  >
+                    <IconComp size={14} className={isActive ? 'text-black' : tab.highlight ? 'text-red-400' : 'text-neutral-400'} />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Desktop Refresh Action */}
+            <button
+              onClick={() => (activeTab === 'livetv' ? loadIptvChannels(0, false) : loadSportsData(true))}
+              disabled={refreshing || iptvLoading}
+              title="Refresh Channels & Schedule"
+              className="hidden lg:flex min-h-[42px] px-3.5 py-2 rounded-full bg-white/[0.06] hover:bg-white/15 active:scale-95 text-white text-xs font-bold border border-white/15 transition-all items-center gap-1.5 cursor-pointer shadow-md shrink-0 whitespace-nowrap"
+            >
+              <RefreshCw size={14} className={refreshing || iptvLoading ? 'animate-spin text-red-400' : ''} />
+              <span>Refresh</span>
+            </button>
+          </div>
         </div>
 
         {/* 2. GAMES GENRES ROW WITH LOCKED VERTICAL SLIDE ARROWS (Hidden on Live TV directory) */}

@@ -59,7 +59,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               { id: 'movies', label: 'Movies' },
               { id: 'series', label: 'Shows' },
               { id: 'anime', label: 'Anime' },
-              { id: 'sports', label: 'Sports' },
+              { id: 'sports', label: 'Sports & Live TV' },
               { id: 'watchlist', label: 'Watchlist' },
             ].map((tab) => {
               const isActive = activeTab === tab.id;
@@ -68,7 +68,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => onNavigate(tab.id)}
-                  className={`px-3.5 py-1.5 rounded-full text-xs lg:text-sm font-medium transition-all cursor-pointer select-none ${
+                  className={`px-3.5 py-1.5 rounded-full text-xs lg:text-sm font-medium transition-all cursor-pointer select-none whitespace-nowrap shrink-0 ${
                     isActive
                       ? 'text-white font-bold bg-white/15 backdrop-blur-md shadow-[inset_0_1px_1px_rgba(255,255,255,0.25)] border border-white/20'
                       : 'text-neutral-200 hover:text-white hover:bg-white/[0.08]'
