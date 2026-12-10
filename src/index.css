@@ -368,3 +368,18 @@ html.player-active-root body > :not(#root):not([data-mooflix-player="true"]) {
 .animate-fade-slide-up {
   animation: fadeSlideUp 2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
+
+.perf-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
+  contain: layout style paint;
+}
+
+@media (hover: none) {
+  button:hover,
+  a[role="button"]:hover,
+  .ios-btn:hover,
+  .netflix-card:hover {
+    transform: none !important;
+  }
+}

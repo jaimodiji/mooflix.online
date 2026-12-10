@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Play, X, Film, Star, Plus, Check, Download, Share2, ExternalLink, RefreshCw, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Play, X, Film, Star, Plus, Check, Download, Share2, RefreshCw, ChevronLeft, ChevronRight } from 'lucide-react';
 import { ContentItem, ExtendedDetails, Episode, PlayConfig } from '../types';
 import { fetchExtendedDetails, fetchEpisodes } from '../services/tmdbService';
 import { DetailsModalSkeleton } from './Skeletons';
@@ -453,29 +453,9 @@ const SeriesDetailsModal: React.FC<SeriesDetailsModalProps> = ({
                           </div>
                         </div>
 
-                      {/* Inline Episode Download Frame - Clean frame with ONLY Direct Download and Close buttons */}
+                      {/* Inline Episode Download Frame */}
                       {activeDownloadEpNumber === ep.episodeNumber && (
                         <div className="mt-2 mb-4 p-3 sm:p-4 bg-[#09090d] border border-red-500/30 rounded-xl animate-in fade-in duration-200 shadow-xl">
-                          <div className="flex items-center justify-end gap-2 pb-2 mb-2.5 border-b border-white/10 text-xs">
-                            <a
-                              href={getDownloadUrl(item, 1, activeSeason, ep.episodeNumber)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="px-3.5 py-1.5 rounded-full bg-red-600/30 hover:bg-red-600 border border-red-500/40 text-white flex items-center gap-1.5 text-xs font-bold transition-all duration-200 shadow-sm active:scale-95 cursor-pointer"
-                              title="Direct Download in New Window"
-                            >
-                              <span>Direct Download</span>
-                              <ExternalLink size={12} />
-                            </a>
-                            <button
-                              type="button"
-                              onClick={() => setActiveDownloadEpNumber(null)}
-                              className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/10 text-neutral-300 hover:text-white text-xs font-bold transition-all duration-200 active:scale-95 cursor-pointer"
-                            >
-                              Close
-                            </button>
-                          </div>
-
                           <div className="relative w-full h-[450px] sm:h-[520px] rounded-lg overflow-hidden border border-white/10 bg-[#0d0d12]">
                             <iframe 
                               key={`${downloadReloadKey}-${ep.episodeNumber}`}

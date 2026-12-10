@@ -25,7 +25,7 @@ const DownloadSelectorModal: React.FC<DownloadSelectorModalProps> = ({
 
   const handleDownload = () => {
     if (onOpenInAppDownload) {
-      onOpenInAppDownload(downloadUrl, 'Direct High-Speed Server (Nxsha)');
+      onOpenInAppDownload(downloadUrl, 'Direct High-Speed Server');
     } else {
       window.open(downloadUrl, '_blank', 'noopener,noreferrer');
     }
@@ -85,7 +85,7 @@ const DownloadSelectorModal: React.FC<DownloadSelectorModalProps> = ({
                   </span>
                 </div>
                 <span className="text-[11px] text-neutral-400 block mt-0.5 truncate">
-                  nxsha.space • Direct High-Speed Mirror
+                  Direct High-Speed Mirror
                 </span>
               </div>
             </div>

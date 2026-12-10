@@ -41,6 +41,41 @@ interface IptvCatalogCache {
 let catalogCache: IptvCatalogCache | null = null;
 let catalogInFlight: Promise<IptvCatalogCache> | null = null;
 
+const DEAD_STREAM_TTL_MS = 15 * 60 * 1000;
+const deadStreamCache = new Map<string, number>();
+
+export function markIptvStreamDead(rawUrl: string): void {
+  if (!rawUrl) return;
+  try {
+    if (deadStreamCache.size > 1500) {
+      const oldest = deadStreamCache.keys().next().value;
+      if (oldest) deadStreamCache.delete(oldest);
+    }
+    deadStreamCache.set(rawUrl.trim(), Date.now());
+  } catch {}
+}
+
+export function isIptvStreamDead(rawUrl: string): boolean {
+  const ts = deadStreamCache.get(rawUrl.trim());
+  if (!ts) return false;
+  if (Date.now() - ts > DEAD_STREAM_TTL_MS) {
+    deadStreamCache.delete(rawUrl.trim());
+    return false;
+  }
+  return true;
+}
+
+function isLikelyPlayableIptvUrl(raw: unknown): raw is string {
+  if (!isSafeHttpUrl(raw)) return false;
+  const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase();
+  if (/\.(html?|php)(\?|$)/i.test(lower) && !lower.includes(".m3u8")) return false;
+  if (/(\/embed\/|youtube\.com|youtu\.be|twitch\.tv|dailymotion\.com|tangotv\.in)/i.test(lower)) {
+    return false;
+  }
+  return true;
+}
+
 function isSafeHttpUrl(raw: unknown): raw is string {
   if (typeof raw !== "string") return false;
   try {
@@ -92,6 +127,16 @@ function qualityWeight(q?: string | null): number {
   return 5;
 }
 
+function streamProtocolScore(url: string, quality?: string | null): number {
+  const lower = url.toLowerCase();
+  const httpsBonus = lower.startsWith("https://") ? 30 : 0;
+  const hlsBonus = lower.includes(".m3u8") ? 25 : 0;
+  const reliableCdnBonus = /(akamaized|cloudfront|fastly|llnwd|amagi|pluto|xumo|mux\.dev|yupp|jiotv|sonyliv)/i.test(lower)
+    ? 12
+    : 0;
+  return httpsBonus + hlsBonus + reliableCdnBonus + qualityWeight(quality);
+}
+
 function computeChannelScore(
   ch: {
     country: string;
@@ -103,7 +148,9 @@ function computeChannelScore(
 ): number {
   let score = 0;
   if (ch.logo) score += 20;
-  if (ch.streams[0]?.url.startsWith("https://")) score += 18;
+  const primaryUrl = ch.streams[0]?.url || "";
+  if (primaryUrl.startsWith("https://")) score += 26;
+  if (primaryUrl.toLowerCase().includes(".m3u8")) score += 14;
   score += qualityWeight(ch.streams[0]?.quality);
   if (ch.categories.includes("sports")) score += 28;
   else if (ch.categories.includes("news")) score += 18;
@@ -163,7 +210,7 @@ async function buildIptvCatalog(): Promise<IptvCatalogCache> {
   >();
 
   for (const st of Array.isArray(rawStreams) ? rawStreams : []) {
-    if (!st || !isSafeHttpUrl(st.url)) continue;
+    if (!st || !isLikelyPlayableIptvUrl(st.url)) continue;
     const streamUrl = st.url.trim();
     const chanId = typeof st.channel === "string" && st.channel.trim() ? st.channel.trim() : "";
     const meta = chanId ? channelMeta.get(chanId) : null;
@@ -182,7 +229,7 @@ async function buildIptvCatalog(): Promise<IptvCatalogCache> {
 
     const existing = grouped.get(groupKey);
     if (existing) {
-      if (existing.streams.length < 3 && !existing.streams.some((x) => x.url === entry.url)) {
+      if (existing.streams.length < 4 && !existing.streams.some((x) => x.url === entry.url)) {
         existing.streams.push(entry);
       }
       continue;
@@ -207,11 +254,7 @@ async function buildIptvCatalog(): Promise<IptvCatalogCache> {
   const channels: IptvChannelItem[] = [];
 
   for (const item of grouped.values()) {
-    item.streams.sort((a, b) => {
-      const aHttps = a.url.startsWith("https://") ? 10 : 0;
-      const bHttps = b.url.startsWith("https://") ? 10 : 0;
-      return bHttps + qualityWeight(b.quality) - (aHttps + qualityWeight(a.quality));
-    });
+    item.streams.sort((a, b) => streamProtocolScore(b.url, b.quality) - streamProtocolScore(a.url, a.quality));
     const primary = item.streams[0];
     if (!primary) continue;
 
@@ -316,24 +359,28 @@ export async function handleIptvChannelsRequest(url: URL): Promise<Response> {
     }
 
     const total = list.length;
-    const sliced = list.slice(offset, offset + limit).map((ch) => ({
-      id: ch.id,
-      name: ch.name,
-      country: ch.country,
-      categories: ch.categories,
-      logo: ch.logo,
-      network: ch.network,
-      quality: ch.quality,
-      streams: ch.streams.map((s) => {
-        const params = new URLSearchParams({ url: s.url });
-        if (s.referrer) params.set("ref", s.referrer);
-        if (s.userAgent) params.set("ua", s.userAgent);
-        return {
-          proxyUrl: `/api/stream-proxy?${params.toString()}`,
-          quality: s.quality,
-        };
-      }),
-    }));
+    const sliced = list.slice(offset, offset + limit).map((ch) => {
+      const aliveStreams = ch.streams.filter((s) => !isIptvStreamDead(s.url));
+      const orderedStreams = aliveStreams.length > 0 ? aliveStreams : ch.streams;
+      return {
+        id: ch.id,
+        name: ch.name,
+        country: ch.country,
+        categories: ch.categories,
+        logo: ch.logo,
+        network: ch.network,
+        quality: ch.quality,
+        streams: orderedStreams.map((s) => {
+          const params = new URLSearchParams({ url: s.url });
+          if (s.referrer) params.set("ref", s.referrer);
+          if (s.userAgent) params.set("ua", s.userAgent);
+          return {
+            proxyUrl: `/api/stream-proxy?${params.toString()}`,
+            quality: s.quality,
+          };
+        }),
+      };
+    });
 
     const indiaCount = catalog.channels.filter((c) => c.country === "IN").length;
 
@@ -374,3 +421,154 @@ export async function handleIptvChannelsRequest(url: URL): Promise<Response> {
     );
   }
 }
+
+function normalizeSportsHint(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\b(live|hd|sd|fhd|uhd|4k|stream|streams|tv|network|channel|official|uk|us|usa|au|in|24\/7|247)\b/g, " ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+const SPORTS_HINT_ALIASES: Record<string, string[]> = {
+  willow: ["willow sports", "willow"],
+  "willow cricket": ["willow sports", "willow"],
+  "fox cricket": ["fox sports 501", "fox sports"],
+  "fox footy": ["fox sports", "fox"],
+  "fox league": ["fox sports"],
+  "tnt sports": ["tnt sports", "tnt sports premium"],
+  "sky sports": ["sky sports", "sky sports football", "sky sports f1", "sky sports 1"],
+  "sky sports cricket": ["sky sports", "sky sports 1", "sky sports 2"],
+  "star sports": ["star sports khel", "star sports"],
+  "sony ten": ["sony", "dd sports"],
+  "dd sports": ["dd sports"],
+  "nfl network": ["nfl channel", "nfl network"],
+  "nfl redzone": ["nfl channel", "nfl"],
+  "nba tv": ["nba tv", "nba"],
+  "mlb network": ["mlb", "mlb network"],
+  "nhl network": ["nhl", "flohockey"],
+  "bein sports": ["bein sports 1", "bein sports english 1", "bein sports usa", "bein sports xtra"],
+  espn: ["espn", "espn 2", "espn latin america"],
+  "cbs sports": ["cbs sports hq"],
+};
+
+async function probeIptvHlsAlive(entry: IptvStreamEntry): Promise<boolean> {
+  if (isIptvStreamDead(entry.url)) return false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2200);
+  try {
+    const headers: Record<string, string> = {
+      "User-Agent": entry.userAgent || FETCH_UA,
+      Accept: "*/*",
+    };
+    if (entry.referrer) headers.Referer = entry.referrer;
+    const res = await fetch(entry.url, {
+      method: "GET",
+      headers,
+      redirect: "follow",
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      res.body?.cancel().catch(() => {});
+      markIptvStreamDead(entry.url);
+      return false;
+    }
+    const text = (await res.text()).trimStart();
+    if (text.startsWith("#EXTM3U") || text.startsWith("#EXT-X-")) {
+      return true;
+    }
+    markIptvStreamDead(entry.url);
+    return false;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function findVerifiedSportsIptvStreams(
+  rawHints: string[],
+  maxFeeds = 3
+): Promise<Array<{ label: string; url: string; hd: boolean }>> {
+  const cleanHints = rawHints
+    .map((h) => String(h || "").trim())
+    .filter((h) => h.length >= 3);
+  if (cleanHints.length === 0) return [];
+
+  try {
+    const catalog = await getIptvCatalog();
+    const candidates: Array<{ channelName: string; entry: IptvStreamEntry; rank: number }> = [];
+    const seenUrls = new Set<string>();
+
+    for (const rawHint of cleanHints) {
+      const lowerHint = rawHint.toLowerCase();
+      const normHint = normalizeSportsHint(rawHint);
+      if (!normHint || normHint.length < 3) continue;
+
+      const terms = new Set<string>([lowerHint, normHint]);
+      for (const [aliasKey, aliasVals] of Object.entries(SPORTS_HINT_ALIASES)) {
+        if (lowerHint.includes(aliasKey) || normHint.includes(aliasKey)) {
+          aliasVals.forEach((v) => terms.add(v));
+        }
+      }
+
+      for (const ch of catalog.channels) {
+        const chLower = ch.name.toLowerCase();
+        const chNorm = normalizeSportsHint(ch.name);
+        let matched = false;
+        let rank = 0;
+
+        for (const t of terms) {
+          if (chLower === t || chNorm === t) {
+            matched = true;
+            rank = Math.max(rank, 100);
+          } else if (t.length >= 4 && (chLower.includes(t) || chNorm.includes(t))) {
+            matched = true;
+            rank = Math.max(rank, ch.categories.includes("sports") ? 80 : 50);
+          }
+        }
+        if (!matched) continue;
+        if (!ch.categories.includes("sports") && rank < 95) continue;
+
+        for (const st of ch.streams) {
+          if (seenUrls.has(st.url) || isIptvStreamDead(st.url)) continue;
+          seenUrls.add(st.url);
+          candidates.push({
+            channelName: ch.name,
+            entry: st,
+            rank: rank + (st.url.startsWith("https://") ? 10 : 0) + qualityWeight(st.quality) / 10,
+          });
+        }
+      }
+    }
+
+    if (candidates.length === 0) return [];
+    candidates.sort((a, b) => b.rank - a.rank);
+
+    const topPool = candidates.slice(0, 8);
+    const verified: Array<{ label: string; url: string; hd: boolean; rank: number }> = [];
+
+    await Promise.all(
+      topPool.map(async (item) => {
+        const ok = await probeIptvHlsAlive(item.entry);
+        if (!ok) return;
+        const params = new URLSearchParams({ url: item.entry.url });
+        if (item.entry.referrer) params.set("ref", item.entry.referrer);
+        if (item.entry.userAgent) params.set("ua", item.entry.userAgent);
+        const q = String(item.entry.quality || "").toLowerCase();
+        verified.push({
+          label: `${item.channelName}${item.entry.quality ? ` (${item.entry.quality})` : " • Live HD"}`,
+          url: `/api/stream-proxy?${params.toString()}`,
+          hd: !q || q.includes("1080") || q.includes("720") || q.includes("4k"),
+          rank: item.rank,
+        });
+      })
+    );
+
+    verified.sort((a, b) => b.rank - a.rank);
+    return verified.slice(0, maxFeeds).map(({ label, url, hd }) => ({ label, url, hd }));
+  } catch {
+    return [];
+  }
+}
+

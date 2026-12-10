@@ -12,7 +12,6 @@ import type { StaticPageType } from './components/StaticPagesModal';
 
 import FloatingTelegramButton from './components/FloatingTelegramButton';
 import TelegramJoinModal from './components/TelegramJoinModal';
-import AdFreeSmartlinkModal from './components/AdFreeSmartlinkModal';
 import { MovieRowSkeleton, MovieGridSkeleton, HeroSkeleton, DetailsModalSkeleton } from './components/Skeletons';
 import ErrorBoundary from './components/ErrorBoundary';
 import MovieDetailsModal from './components/MovieDetailsModal';
@@ -30,13 +29,6 @@ const lazyWithRetry = <T extends React.ComponentType<any>>(
       try {
         return await importer();
       } catch (secondError) {
-        try {
-          const lastReload = Number(sessionStorage.getItem('mooflix_preload_reload_ts') || '0');
-          if (Date.now() - lastReload > 20000) {
-            sessionStorage.setItem('mooflix_preload_reload_ts', String(Date.now()));
-            window.location.reload();
-          }
-        } catch {}
         throw secondError || firstError;
       }
     }
@@ -247,16 +239,23 @@ const App: React.FC = () => {
   const navStepRef = useRef(0);
   const playRequestSeqRef = useRef(0);
 
-  // Safe back navigation helper that syncs with native browser/mobile history
+  const getTabPath = useCallback((tab: string) => {
+    if (tab === 'home') return '/';
+    if (tab === 'sports') return '/sports-live-tv';
+    return `/${tab}`;
+  }, []);
+
+  // Safe back navigation helper: pop the active overlay entry cleanly in one step via native history
   const safeGoBack = useCallback((fallbackFn: () => void) => {
-    fallbackFn();
-    if (window.history.state && (window.history.state.overlay || (window.history.state.tab && window.history.state.tab !== 'home'))) {
+    if (typeof window !== 'undefined' && window.history.state?.overlay) {
       try {
         window.history.back();
+        return;
       } catch (err) {
         console.warn('History back error:', err);
       }
     }
+    fallbackFn();
   }, []);
 
   // Check URL pathname for SEO pages, movies, series, blogs, and /play on mount
@@ -975,12 +974,17 @@ const App: React.FC = () => {
     setExploreCategory(null);
     setShowDownloadSelector(false);
 
+    if (tab === activeTab && !selectedItem && !activePlayerConfig && !isSearchOpen && !exploreCategory && !showDownloadSelector) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
     if (tab === 'home') {
       setActiveTab('home');
       window.history.pushState({ root: 'moflix_app', tab: 'home' }, '', '/');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else {
-      const targetPath = tab === 'sports' ? '/sports-live-tv' : `/${tab}`;
+      const targetPath = getTabPath(tab);
       window.history.pushState({ root: 'moflix_app', tab }, '', targetPath);
       setActiveTab(tab);
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1685,7 +1689,7 @@ const App: React.FC = () => {
               fallbackTitle="Failed to display title details"
               onReset={() => {
                 setSelectedItem(null);
-                window.history.replaceState({ root: 'moflix_app', tab: activeTab, isHome: activeTab === 'home' }, '', activeTab === 'home' ? '/' : `/${activeTab}`);
+                window.history.replaceState({ root: 'moflix_app', tab: activeTab, isHome: activeTab === 'home' }, '', getTabPath(activeTab));
               }}
             >
               {(selectedItem.type === 'series' || selectedItem.type === 'tv' || selectedItem.type === 'anime') ? (
@@ -1694,7 +1698,7 @@ const App: React.FC = () => {
                   item={selectedItem} 
                   onModalClose={() => safeGoBack(() => {
                     setSelectedItem(null);
-                    window.history.replaceState({ root: 'moflix_app', tab: activeTab, isHome: activeTab === 'home' }, '', activeTab === 'home' ? '/' : `/${activeTab}`);
+                    window.history.replaceState({ root: 'moflix_app', tab: activeTab, isHome: activeTab === 'home' }, '', getTabPath(activeTab));
                   })} 
                   onItemSelect={handleItemClick} 
                   onPlay={handleWatch}
@@ -1706,7 +1710,7 @@ const App: React.FC = () => {
                   item={selectedItem} 
                   onModalClose={() => safeGoBack(() => {
                     setSelectedItem(null);
-                    window.history.replaceState({ root: 'moflix_app', tab: activeTab, isHome: activeTab === 'home' }, '', activeTab === 'home' ? '/' : `/${activeTab}`);
+                    window.history.replaceState({ root: 'moflix_app', tab: activeTab, isHome: activeTab === 'home' }, '', getTabPath(activeTab));
                   })} 
                   onItemSelect={handleItemClick} 
                   onPlay={handleWatch}
@@ -1744,7 +1748,7 @@ const App: React.FC = () => {
                   page={activeStaticPage}
                   onClose={() => safeGoBack(() => {
                     setActiveStaticPage(null);
-                    window.history.replaceState({ root: 'moflix_app', tab: activeTab, isHome: activeTab === 'home' }, '', activeTab === 'home' ? '/' : `/${activeTab}`);
+                    window.history.replaceState({ root: 'moflix_app', tab: activeTab, isHome: activeTab === 'home' }, '', getTabPath(activeTab));
                   })}
                   onNavigatePage={(p) => {
                     window.history.replaceState({ root: 'moflix_app', overlay: 'static_page', page: p, tab: activeTab }, '', `/${p}`);
@@ -1776,7 +1780,7 @@ const App: React.FC = () => {
                         root: 'moflix_app',
                         tab: activeTab,
                         isHome: activeTab === 'home'
-                      }, '', activeTab === 'home' ? '/' : `/${activeTab}`);
+                      }, '', getTabPath(activeTab));
                     }
                   })}
                   onItemClick={(item) => handleItemClick(item)}
@@ -1826,7 +1830,7 @@ const App: React.FC = () => {
                     window.history.replaceState(
                       { root: 'moflix_app', tab: activeTab, isHome: activeTab === 'home' },
                       '',
-                      activeTab === 'home' ? '/' : `/${activeTab}`
+                      getTabPath(activeTab)
                     );
                   })}
                   onItemClick={handleItemClick}
@@ -1842,9 +1846,6 @@ const App: React.FC = () => {
 
           {/* Compact Corner Telegram Community Card */}
           {!activePlayerConfig && !isSportsPlayerActive && <TelegramJoinModal />}
-
-          {/* 5-Hour Ad-Free Smartlink Popup */}
-          {!activePlayerConfig && !isSportsPlayerActive && <AdFreeSmartlinkModal />}
 
 
           {/* Error Banner */}

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Play, X, Film, Star, Plus, Check, Download, Share2, ExternalLink, RefreshCw } from 'lucide-react';
+import { Play, X, Film, Star, Plus, Check, Download, Share2, RefreshCw } from 'lucide-react';
 import { ContentItem, ExtendedDetails, PlayConfig } from '../types';
 import { fetchExtendedDetails } from '../services/tmdbService';
 import { DetailsModalSkeleton } from './Skeletons';
@@ -234,29 +234,9 @@ const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
               </div>
             )}
 
-            {/* Direct Nxsha DL Download Window (Clean frame with ONLY Direct Download and Close buttons) */}
+            {/* Download Window */}
             {showDownloadWindow && (
               <div className="p-4 md:p-6 bg-[#0a0a0e] border-b border-red-500/20 animate-in fade-in duration-200">
-                <div className="flex items-center justify-end gap-2 pb-2 mb-3 border-b border-white/10 text-xs">
-                  <a
-                    href={getDownloadUrl(item, 1)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3.5 py-1.5 rounded-full bg-red-600/30 hover:bg-red-600 border border-red-500/40 text-white flex items-center gap-1.5 text-xs font-bold transition-all duration-200 shadow-sm active:scale-95 cursor-pointer"
-                    title="Direct Download in New Window"
-                  >
-                    <span>Direct Download</span>
-                    <ExternalLink size={12} />
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => setShowDownloadWindow(false)}
-                    className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/10 text-neutral-300 hover:text-white text-xs font-bold transition-all duration-200 active:scale-95 cursor-pointer"
-                  >
-                    Close
-                  </button>
-                </div>
-
                 {/* Sandboxed In-Modal Download Frame */}
                 <div className="relative w-full h-[480px] sm:h-[550px] md:h-[620px] rounded-xl overflow-hidden border border-white/10 bg-[#0d0d12] shadow-2xl">
                   <iframe 

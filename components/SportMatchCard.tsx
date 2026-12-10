@@ -1,10 +1,12 @@
 import React from 'react';
-import { Play, Clock, Eye, Radio, Sparkles, Layers, Tv } from 'lucide-react';
+import { Play, Clock, Layers } from 'lucide-react';
 import { 
   APIMatch, 
   formatMatchTime, 
-  getSportPosterUrl, 
-  SPORT_DEFAULT_IMAGES 
+  getSportPosterUrl,
+  getTeamBadgeUrl,
+  handleSportImageError,
+  unescapeImgUrl,
 } from '../services/sportsService';
 
 interface SportMatchCardProps {
@@ -39,9 +41,9 @@ export const SportMatchCard: React.FC<SportMatchCardProps> = ({ match, onSelect 
   const catKey = (match.category || 'default').toLowerCase().replace(/[^a-z0-9]/g, '-');
   const catEmoji = CATEGORY_EMOJIS[catKey] || CATEGORY_EMOJIS.default;
   const posterUrl = getSportPosterUrl(match.poster, match.category);
+  const homeBadgeUrl = getTeamBadgeUrl(match.teams?.home?.badge);
+  const awayBadgeUrl = getTeamBadgeUrl(match.teams?.away?.badge);
 
-  // Dynamic ambient team color glow (from PPV.st colors API)
-  const primaryColor = ppv?.colors?.[0] || '#e50914';
   const hasSubstreams = Boolean(ppv?.substreams && ppv.substreams.length > 0);
   const substreamCount = (ppv?.substreams?.length || 0) + 1;
 
@@ -64,49 +66,39 @@ export const SportMatchCard: React.FC<SportMatchCardProps> = ({ match, onSelect 
           handleClick();
         }
       }}
-      className="group relative rounded-2xl sm:rounded-3xl bg-[#0e0f18]/80 hover:bg-[#151726]/95 backdrop-blur-3xl border border-white/[0.12] hover:border-white/30 transition-all duration-300 cursor-pointer touch-manipulation shadow-[inset_0_1px_1px_rgba(255,255,255,0.18),0_12px_40px_rgba(0,0,0,0.6)] hover:shadow-[inset_0_1px_2px_rgba(255,255,255,0.3),0_20px_50px_rgba(0,0,0,0.85)] active:scale-[0.985] flex flex-col justify-between overflow-hidden select-none"
+      className="perf-card group relative rounded-2xl sm:rounded-3xl bg-[#10121c] hover:bg-[#171a28] border border-white/10 hover:border-white/25 transition-colors duration-200 cursor-pointer touch-manipulation shadow-lg active:scale-[0.985] flex flex-col justify-between overflow-hidden select-none"
     >
-      {/* iOS 27 Specular Ambient Glow underneath */}
-      <div 
-        className="absolute -top-12 -right-12 w-36 h-36 rounded-full blur-3xl opacity-20 group-hover:opacity-40 transition-opacity pointer-events-none"
-        style={{ backgroundColor: primaryColor }}
-      />
-
-      {/* 1. TOP 16:9 POSTER WITH DYNAMIC OVERLAYS */}
+      {/* 1. TOP 16:9 POSTER WITH OVERLAYS */}
       <div className="relative w-full aspect-[16/9] overflow-hidden bg-black/60">
         <img
           src={posterUrl}
           alt={match.title}
-          className="w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-105"
+          referrerPolicy="no-referrer"
+          decoding="async"
+          className="w-full h-full object-cover transition-transform duration-500 ease-out md:group-hover:scale-105"
           loading="lazy"
-          onError={(e) => {
-            const target = e.target as HTMLImageElement;
-            const fallback = SPORT_DEFAULT_IMAGES[catKey] || SPORT_DEFAULT_IMAGES.default;
-            if (target.src !== fallback) {
-              target.src = fallback;
-            }
-          }}
+          onError={(e) => handleSportImageError(e, match.poster, match.category)}
         />
 
-        {/* Ambient Top & Bottom Glass Gradients */}
-        <div className="absolute inset-0 bg-gradient-to-t from-[#0e0f18] via-transparent to-black/70 pointer-events-none" />
+        {/* Top & Bottom Gradients */}
+        <div className="absolute inset-0 bg-gradient-to-t from-[#10121c] via-transparent to-black/65 pointer-events-none" />
 
-        {/* Top iOS Island Badges */}
+        {/* Top Badges */}
         <div className="absolute top-2 sm:top-3 left-2 sm:left-3 right-2 sm:right-3 flex items-center justify-between gap-1 sm:gap-2 z-10 pointer-events-none">
           {/* League / Category Pill */}
-          <span className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-black/70 backdrop-blur-xl border border-white/20 text-white text-[9px] sm:text-[11px] font-bold tracking-tight shadow-md">
+          <span className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-black/75 border border-white/15 text-white text-[9px] sm:text-[11px] font-bold tracking-tight">
             <span>{catEmoji}</span>
             <span className="truncate max-w-[70px] sm:max-w-[120px]">{match.league || match.category}</span>
           </span>
 
           {/* Live indicator vs Start Time */}
           {isLive ? (
-            <span className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-red-600/90 border border-red-400 text-white text-[9px] sm:text-[10px] font-black tracking-wider shadow-[0_0_16px_rgba(239,68,68,0.8)] backdrop-blur-md">
-              <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping inline-block" />
+            <span className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-red-600 border border-red-400/70 text-white text-[9px] sm:text-[10px] font-black tracking-wider">
+              <span className="w-1.5 h-1.5 rounded-full bg-white inline-block" />
               LIVE
             </span>
           ) : (
-            <span className="flex items-center gap-1 px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-black/75 backdrop-blur-xl border border-white/20 text-amber-300 text-[9px] sm:text-[10px] font-bold shadow-md">
+            <span className="flex items-center gap-1 px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-black/75 border border-white/15 text-amber-300 text-[9px] sm:text-[10px] font-bold">
               <Clock size={10} className="text-amber-400" />
               <span className="truncate max-w-[60px] sm:max-w-none">{timeInfo.countdown}</span>
             </span>
@@ -115,44 +107,51 @@ export const SportMatchCard: React.FC<SportMatchCardProps> = ({ match, onSelect 
 
         {/* Bottom Poster Tag (Broadcaster & Multi-Feed info) */}
         <div className="absolute bottom-1.5 sm:bottom-2.5 left-2 sm:left-3 right-2 sm:right-3 flex items-center justify-between pointer-events-none">
-          {/* Broadcaster / Source Tag */}
           {ppv?.source_tag && (
-            <span className="px-1.5 sm:px-2 py-0.5 rounded-md bg-black/75 backdrop-blur-md text-[9px] sm:text-[10px] font-bold text-neutral-200 border border-white/15 truncate max-w-[100px] sm:max-w-[150px]">
+            <span className="px-1.5 sm:px-2 py-0.5 rounded-md bg-black/75 text-[9px] sm:text-[10px] font-bold text-neutral-200 border border-white/15 truncate max-w-[100px] sm:max-w-[150px]">
               📺 {ppv.source_tag}
             </span>
           )}
 
-          {/* Multi-Feed Substream Indicator */}
           {hasSubstreams && (
-            <span className="flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-md bg-blue-500/30 text-blue-300 border border-blue-400/40 text-[9px] sm:text-[10px] font-bold backdrop-blur-md">
+            <span className="flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-md bg-blue-600/40 text-blue-200 border border-blue-400/40 text-[9px] sm:text-[10px] font-bold">
               <Layers size={10} />
               <span>{substreamCount} Feeds</span>
             </span>
           )}
         </div>
 
-        {/* Center Glass Play Button on Card Hover */}
-        <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-300 pointer-events-none">
-          <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-white/95 text-black flex items-center justify-center shadow-[0_10px_25px_rgba(0,0,0,0.8)] backdrop-blur-md transform scale-90 group-hover:scale-100 transition-transform duration-300">
+        {/* Center Play Button on Desktop Card Hover */}
+        <div className="hidden md:flex absolute inset-0 items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none">
+          <div className="w-12 h-12 rounded-full bg-white/95 text-black flex items-center justify-center shadow-xl">
             <Play size={18} className="fill-black translate-x-0.5" />
           </div>
         </div>
       </div>
 
-      {/* 2. CARD CONTENT & METADATA (iOS 27 Glass Body) */}
+      {/* 2. CARD CONTENT & METADATA */}
       <div className="p-2.5 sm:p-3.5 md:p-4 flex flex-col gap-2 sm:gap-2.5 flex-1 justify-between">
-        {/* Match / Event Title & Team Badges */}
         <div>
           {match.teams?.home && match.teams?.away ? (
             <div className="flex items-center gap-2 mb-1.5">
               <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                {match.teams.home.badge ? (
+                {homeBadgeUrl ? (
                   <img
-                    src={match.teams.home.badge}
+                    src={homeBadgeUrl}
                     alt={match.teams.home.name}
+                    referrerPolicy="no-referrer"
                     className="w-5 h-5 object-contain shrink-0"
                     loading="lazy"
-                    onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                    onError={(e) => {
+                      const img = e.currentTarget;
+                      const orig = unescapeImgUrl(match.teams?.home?.badge);
+                      if (!img.dataset.proxyTried && orig && !img.src.includes('/api/image-proxy')) {
+                        img.dataset.proxyTried = '1';
+                        img.src = `/api/image-proxy?url=${encodeURIComponent(orig)}`;
+                      } else {
+                        img.style.display = 'none';
+                      }
+                    }}
                   />
                 ) : null}
                 <span className="text-white text-xs sm:text-sm font-bold truncate">
@@ -166,13 +165,23 @@ export const SportMatchCard: React.FC<SportMatchCardProps> = ({ match, onSelect 
                 <span className="text-white text-xs sm:text-sm font-bold truncate text-right">
                   {match.teams.away.name}
                 </span>
-                {match.teams.away.badge ? (
+                {awayBadgeUrl ? (
                   <img
-                    src={match.teams.away.badge}
+                    src={awayBadgeUrl}
                     alt={match.teams.away.name}
+                    referrerPolicy="no-referrer"
                     className="w-5 h-5 object-contain shrink-0"
                     loading="lazy"
-                    onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                    onError={(e) => {
+                      const img = e.currentTarget;
+                      const orig = unescapeImgUrl(match.teams?.away?.badge);
+                      if (!img.dataset.proxyTried && orig && !img.src.includes('/api/image-proxy')) {
+                        img.dataset.proxyTried = '1';
+                        img.src = `/api/image-proxy?url=${encodeURIComponent(orig)}`;
+                      } else {
+                        img.style.display = 'none';
+                      }
+                    }}
                   />
                 ) : null}
               </div>
@@ -194,13 +203,12 @@ export const SportMatchCard: React.FC<SportMatchCardProps> = ({ match, onSelect 
           </div>
         </div>
 
-        {/* 3. CARD FOOTER: Viewers + iOS Liquid Action Button */}
+        {/* 3. CARD FOOTER: Viewers + Watch Action */}
         <div className="pt-1.5 sm:pt-2 border-t border-white/[0.08] flex items-center justify-between gap-1 sm:gap-2">
-          {/* Live Viewers Indicator */}
           <div className="flex items-center gap-1 sm:gap-1.5 text-[10px] sm:text-[11px] text-neutral-400">
             {isLive ? (
               <span className="flex items-center gap-1 text-emerald-400 font-semibold truncate">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
                 <span>{formattedViewers}</span>
               </span>
             ) : (
@@ -211,8 +219,7 @@ export const SportMatchCard: React.FC<SportMatchCardProps> = ({ match, onSelect 
             )}
           </div>
 
-          {/* Liquid Glass Stream Button */}
-          <div className="px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full bg-white/10 group-hover:bg-red-600 text-white font-bold text-[11px] sm:text-xs flex items-center gap-1 sm:gap-1.5 transition-all duration-300 shadow-sm border border-white/15 group-hover:border-red-500 shrink-0">
+          <div className="px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full bg-white/10 group-hover:bg-red-600 text-white font-bold text-[11px] sm:text-xs flex items-center gap-1 sm:gap-1.5 transition-colors duration-200 border border-white/15 group-hover:border-red-500 shrink-0">
             <Play size={10} className="fill-white" />
             <span>Watch</span>
           </div>

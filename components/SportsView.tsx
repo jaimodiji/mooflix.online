@@ -33,7 +33,10 @@ import {
   fetchPPVVodById,
   isMatchLive,
   convertPpvToMatch,
-  formatMatchTime
+  formatMatchTime,
+  getSportPosterUrl,
+  handleSportImageError,
+  unescapeImgUrl,
 } from '../services/sportsService';
 import SportMatchCard from './SportMatchCard';
 import SportStreamModal from './SportStreamModal';
@@ -358,8 +361,14 @@ export const SportsView: React.FC<SportsViewProps> = ({
     }
   }, []);
 
-  // Close Stream Player & restore /sports-live-tv URL cleanly
+  // Close Stream Player & restore /sports-live-tv URL cleanly in 1 step
   const handleCloseStream = useCallback(() => {
+    if (typeof window !== 'undefined' && window.history.state?.overlay === 'sport_player') {
+      try {
+        window.history.back();
+        return;
+      } catch {}
+    }
     setActiveMatch(null);
     if (typeof window !== 'undefined') {
       window.history.replaceState({ root: 'moflix_app', tab: 'sports' }, '', '/sports-live-tv');
@@ -443,6 +452,7 @@ export const SportsView: React.FC<SportsViewProps> = ({
         }
       } else {
         setActiveMatch(null);
+        document.title = 'Sports & Live TV - MooFlix';
       }
     };
 
@@ -525,25 +535,30 @@ export const SportsView: React.FC<SportsViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#07070d] text-white pt-20 sm:pt-24 pb-20 px-3.5 sm:px-6 md:px-12 select-none relative overflow-x-hidden">
-      {/* iOS 27 Liquid Glass Ambient Backlight Elements */}
-      <div className="fixed top-16 left-1/4 w-[500px] h-[300px] bg-red-600/10 rounded-full blur-[140px] pointer-events-none" />
-      <div className="fixed top-1/2 right-10 w-[450px] h-[300px] bg-blue-600/10 rounded-full blur-[140px] pointer-events-none" />
+    <div className="min-h-screen bg-[#07070d] text-white pt-20 sm:pt-24 pb-20 px-4 md:px-12 select-none relative overflow-x-hidden">
+      {/* Ambient Backlight Elements (Desktop only to keep mobile smooth) */}
+      <div className="hidden md:block fixed top-16 left-1/4 w-[500px] h-[300px] bg-red-600/10 rounded-full blur-[140px] pointer-events-none" />
+      <div className="hidden md:block fixed top-1/2 right-10 w-[450px] h-[300px] bg-blue-600/10 rounded-full blur-[140px] pointer-events-none" />
 
       <div className="max-w-[1750px] mx-auto space-y-4 md:space-y-6 relative z-10">
         
-        {/* 1. PAGE TITLE & ALL 4 VISIBLE MODE BUTTONS (Live, Upcoming, 24/7 Streams, Live TV) */}
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 pt-1">
-          <div className="flex items-center justify-between gap-3">
-            <h1 className="text-lg sm:text-xl md:text-2xl font-black text-white tracking-tight whitespace-nowrap">
-              Sports &amp; Live TV
-            </h1>
+        {/* 1. PAGE HEADING & ALL 4 VISIBLE MODE BUTTONS (Live, Upcoming, 24/7 Streams, Live TV) */}
+        <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-3 pt-2 md:pt-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-white">
+                Sports &amp; Live TV
+              </h1>
+              <p className="text-xs md:text-sm text-neutral-400 mt-1">
+                Live matches, upcoming fixtures, 24/7 sports channels &amp; global Live TV
+              </p>
+            </div>
 
             <button
               onClick={() => (activeTab === 'livetv' ? loadIptvChannels(0, false) : loadSportsData(true))}
               disabled={refreshing || iptvLoading}
               title="Refresh Channels & Schedule"
-              className="lg:hidden min-h-[38px] px-3 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/15 active:scale-95 text-white text-xs font-bold border border-white/15 transition-all flex items-center gap-1.5 cursor-pointer shadow-md shrink-0 whitespace-nowrap"
+              className="lg:hidden min-h-[38px] px-3 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/15 active:scale-95 text-white text-xs font-bold border border-white/15 transition-all flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
             >
               <RefreshCw size={14} className={refreshing || iptvLoading ? 'animate-spin text-red-400' : ''} />
               <span>Refresh</span>
@@ -552,7 +567,7 @@ export const SportsView: React.FC<SportsViewProps> = ({
 
           <div className="flex items-center justify-between lg:justify-end gap-2.5 sm:gap-3 w-full lg:w-auto">
             {/* Segmented Mode Buttons — 2x2 on narrow mobile so all 4 are visible at once, single row on sm+ */}
-            <div className="grid grid-cols-2 sm:inline-flex sm:flex-nowrap items-center gap-1.5 p-1.5 rounded-2xl sm:rounded-full bg-white/[0.06] backdrop-blur-3xl border border-white/15 shadow-[inset_0_1px_1px_rgba(255,255,255,0.2),0_8px_32px_rgba(0,0,0,0.5)] w-full sm:w-auto">
+            <div className="grid grid-cols-2 sm:inline-flex sm:flex-nowrap items-center gap-1.5 p-1.5 rounded-2xl sm:rounded-full bg-[#12141f] border border-white/15 shadow-lg w-full sm:w-auto">
               {[
                 { id: 'live', label: 'Live', icon: Radio, highlight: true },
                 { id: 'upcoming', label: 'Upcoming', icon: Clock },
@@ -566,9 +581,9 @@ export const SportsView: React.FC<SportsViewProps> = ({
                     key={tab.id}
                     type="button"
                     onClick={() => setActiveTab(tab.id as TabType)}
-                    className={`min-h-[40px] px-3 sm:px-4.5 py-1.5 sm:py-2 rounded-xl sm:rounded-full text-xs sm:text-sm font-bold transition-all flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer shrink-0 whitespace-nowrap select-none ${
+                    className={`min-h-[40px] px-3 sm:px-4.5 py-1.5 sm:py-2 rounded-xl sm:rounded-full text-xs sm:text-sm font-bold transition-colors flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer shrink-0 whitespace-nowrap select-none ${
                       isActive
-                        ? 'bg-white text-black shadow-[0_4px_20px_rgba(255,255,255,0.45)]'
+                        ? 'bg-white text-black shadow-md'
                         : 'text-neutral-300 hover:text-white hover:bg-white/10'
                     }`}
                   >
@@ -693,19 +708,19 @@ export const SportsView: React.FC<SportsViewProps> = ({
                   <div
                     key={`vod-${vod.id}`}
                     onClick={() => handleSelectVod(vod)}
-                    className="group relative rounded-2xl sm:rounded-3xl bg-[#0e0f18]/80 hover:bg-[#151726]/95 backdrop-blur-3xl border border-white/[0.12] hover:border-white/30 transition-all duration-300 cursor-pointer shadow-[inset_0_1px_1px_rgba(255,255,255,0.18),0_12px_40px_rgba(0,0,0,0.6)] hover:shadow-[0_20px_50px_rgba(0,0,0,0.85)] active:scale-[0.985] flex flex-col justify-between overflow-hidden"
+                    className="perf-card group relative rounded-2xl sm:rounded-3xl bg-[#10121c] hover:bg-[#171a28] border border-white/10 hover:border-white/25 transition-colors duration-200 cursor-pointer shadow-lg active:scale-[0.985] flex flex-col justify-between overflow-hidden"
                   >
                     <div className="relative aspect-[16/9] w-full bg-black/60 overflow-hidden">
                       <img
-                        src={vod.poster}
+                        src={getSportPosterUrl(vod.poster, vod.category_name || 'default')}
                         alt={vod.name}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                        referrerPolicy="no-referrer"
+                        decoding="async"
+                        className="w-full h-full object-cover md:group-hover:scale-105 transition-transform duration-500"
                         loading="lazy"
-                        onError={(e) => {
-                          (e.target as HTMLImageElement).src = 'https://images.unsplash.com/photo-1517838277536-f5f99be501cd?w=800';
-                        }}
+                        onError={(e) => handleSportImageError(e, vod.poster, vod.category_name || 'default')}
                       />
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#0e0f18] via-transparent to-black/60 pointer-events-none" />
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#10121c] via-transparent to-black/60 pointer-events-none" />
                       
                       <div className="absolute top-2 sm:top-3 left-2 sm:left-3">
                         <span className="px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-purple-600/80 text-white text-[9px] sm:text-[10px] font-black uppercase tracking-wider backdrop-blur-md border border-purple-400/40">
@@ -856,34 +871,33 @@ export const SportsView: React.FC<SportsViewProps> = ({
                     tabIndex={0}
                     onClick={() => handleSelectChannel(ch)}
                     onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleSelectChannel(ch); } }}
-                    className="group relative rounded-2xl sm:rounded-3xl bg-[#0e0f18]/80 hover:bg-[#151726]/95 backdrop-blur-3xl border border-white/[0.12] hover:border-white/30 transition-all duration-300 cursor-pointer touch-manipulation shadow-[inset_0_1px_1px_rgba(255,255,255,0.18),0_12px_40px_rgba(0,0,0,0.6)] hover:shadow-[0_20px_50px_rgba(0,0,0,0.85)] active:scale-[0.985] flex flex-col justify-between overflow-hidden"
+                    className="perf-card group relative rounded-2xl sm:rounded-3xl bg-[#10121c] hover:bg-[#171a28] border border-white/10 hover:border-white/25 transition-colors duration-200 cursor-pointer touch-manipulation shadow-lg active:scale-[0.985] flex flex-col justify-between overflow-hidden"
                   >
                     <div className="relative aspect-[16/9] w-full bg-black/60 overflow-hidden flex items-center justify-center p-3">
                       <img
-                        src={ch.logo}
+                        src={getSportPosterUrl(ch.logo, ch.category || 'cricket')}
                         alt={ch.name}
-                        className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-500"
+                        referrerPolicy="no-referrer"
+                        decoding="async"
+                        className="w-full h-full object-contain md:group-hover:scale-105 transition-transform duration-500"
                         loading="lazy"
-                        onError={(e) => {
-                          // Fallback to high quality generic sports logo
-                          (e.target as HTMLImageElement).src = 'https://images.unsplash.com/photo-1540747913346-19e32dc3e97e?w=600&auto=format&fit=crop&q=80';
-                        }}
+                        onError={(e) => handleSportImageError(e, ch.logo, ch.category || 'cricket')}
                       />
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#0e0f18] via-transparent to-black/60 pointer-events-none" />
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#10121c] via-transparent to-black/60 pointer-events-none" />
 
                       <div className="absolute top-2 sm:top-3 left-2 sm:left-3">
-                        <span className="px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-blue-600/90 text-white text-[9px] sm:text-[10px] font-black uppercase tracking-wider backdrop-blur-md border border-blue-400/40">
+                        <span className="px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-blue-600/90 text-white text-[9px] sm:text-[10px] font-black uppercase tracking-wider border border-blue-400/40">
                           {ch.category || 'Live TV'}
                         </span>
                       </div>
 
-                      <div className="absolute top-2 sm:top-3 right-2 sm:right-3 flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2 py-0.5 rounded-full bg-red-600/90 text-white text-[9px] sm:text-[10px] font-black tracking-wider animate-pulse">
+                      <div className="absolute top-2 sm:top-3 right-2 sm:right-3 flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2 py-0.5 rounded-full bg-red-600 text-white text-[9px] sm:text-[10px] font-black tracking-wider">
                         <span className="w-1.5 h-1.5 rounded-full bg-white" />
                         <span>LIVE</span>
                       </div>
 
-                      <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                        <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-white/95 text-black flex items-center justify-center shadow-2xl transform scale-90 group-hover:scale-100 transition-transform">
+                      <div className="hidden md:flex absolute inset-0 items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                        <div className="w-12 h-12 rounded-full bg-white/95 text-black flex items-center justify-center shadow-xl">
                           <Play size={18} className="fill-black translate-x-0.5" />
                         </div>
                       </div>
@@ -906,7 +920,7 @@ export const SportsView: React.FC<SportsViewProps> = ({
 
                       <div className="pt-1.5 sm:pt-2 border-t border-white/[0.08] flex items-center justify-between">
                         <div className="flex items-center gap-1 text-[10px] sm:text-[11px] text-emerald-400 font-semibold truncate">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
                           <span>{(ch.viewers / 1000).toFixed(1)}k watching</span>
                         </div>
                         <div className="px-2.5 sm:px-3 py-1 rounded-full bg-white/10 group-hover:bg-blue-600 text-white font-bold text-[10px] sm:text-xs border border-white/15 transition-all flex items-center gap-1 shrink-0">
@@ -1090,19 +1104,31 @@ export const SportsView: React.FC<SportsViewProps> = ({
                             handleSelectIptvChannel(ch);
                           }
                         }}
-                        className="group relative rounded-2xl bg-[#0e0f18]/85 hover:bg-[#161827] border border-white/[0.1] hover:border-white/25 transition-all duration-200 cursor-pointer touch-manipulation active:scale-[0.98] flex flex-col justify-between overflow-hidden"
+                        className="perf-card group relative rounded-2xl bg-[#10121c] hover:bg-[#171a28] border border-white/10 hover:border-white/25 transition-colors duration-200 cursor-pointer touch-manipulation active:scale-[0.98] flex flex-col justify-between overflow-hidden"
                       >
                         <div className="relative aspect-[16/10] w-full bg-[#121420] flex items-center justify-center p-4 overflow-hidden">
                           {!logoFailed && ch.logo ? (
                             <img
-                              src={ch.logo}
+                              src={
+                                unescapeImgUrl(ch.logo).startsWith('http://')
+                                  ? `/api/image-proxy?url=${encodeURIComponent(unescapeImgUrl(ch.logo))}`
+                                  : unescapeImgUrl(ch.logo)
+                              }
                               alt={ch.name}
                               loading="lazy"
+                              decoding="async"
                               referrerPolicy="no-referrer"
-                              onError={() =>
-                                setBrokenLogos((prev) => (prev[ch.id] ? prev : { ...prev, [ch.id]: true }))
-                              }
-                              className="max-h-full max-w-full object-contain group-hover:scale-105 transition-transform duration-300"
+                              onError={(e) => {
+                                const img = e.currentTarget;
+                                const orig = unescapeImgUrl(ch.logo || '');
+                                if (!img.dataset.proxyTried && orig && !img.src.includes('/api/image-proxy')) {
+                                  img.dataset.proxyTried = '1';
+                                  img.src = `/api/image-proxy?url=${encodeURIComponent(orig)}`;
+                                  return;
+                                }
+                                setBrokenLogos((prev) => (prev[ch.id] ? prev : { ...prev, [ch.id]: true }));
+                              }}
+                              className="max-h-full max-w-full object-contain md:group-hover:scale-105 transition-transform duration-300"
                             />
                           ) : (
                             <div className="w-12 h-12 rounded-xl bg-white/[0.06] border border-white/10 flex items-center justify-center text-sm font-black tracking-wide text-white/80">

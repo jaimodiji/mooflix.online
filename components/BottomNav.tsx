@@ -25,44 +25,30 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   ];
 
   return (
-    <nav className="lg:hidden fixed bottom-2 sm:bottom-4 left-1.5 right-1.5 sm:left-1/2 sm:-translate-x-1/2 sm:w-[540px] sm:max-w-[96vw] z-[100] h-14 sm:h-16 bg-[#09090d]/95 backdrop-blur-2xl border border-white/[0.12] rounded-full px-1 sm:px-3 select-none shadow-[0_10px_35px_rgba(0,0,0,0.85),0_0_0_1px_rgba(255,255,255,0.05)] flex items-center">
-      <div className="flex items-center justify-around w-full max-w-lg mx-auto">
+    <nav className="lg:hidden fixed bottom-3 left-4 right-4 sm:left-1/2 sm:-translate-x-1/2 sm:w-[400px] sm:max-w-[92vw] z-[100] h-14 bg-[#0b0b12]/92 backdrop-blur-xl rounded-full px-3 select-none shadow-[0_12px_32px_rgba(0,0,0,0.8)] flex items-center">
+      <div className="flex items-center justify-around w-full">
         {navItems.map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;
-
-          const handleClick = () => {
-            onNavigate(item.id);
-          };
 
           return (
             <button
               key={item.id}
               type="button"
-              onClick={handleClick}
-              className={`relative flex flex-col items-center justify-center py-1 px-1 sm:px-2.5 rounded-full transition-all duration-200 cursor-pointer select-none active:scale-90 touch-manipulation ${
-                isActive 
-                  ? 'text-white bg-white/12 border border-white/25 shadow-[0_2px_12px_rgba(255,255,255,0.08)] scale-[1.02]' 
-                  : 'text-neutral-400 hover:text-white hover:bg-white/5 border border-transparent hover:border-white/10 active:bg-white/10'
-              }`}
+              onClick={() => onNavigate(item.id)}
               aria-label={item.label}
+              title={item.label}
+              className={`relative flex items-center justify-center w-11 h-11 rounded-full transition-all duration-200 cursor-pointer select-none active:scale-90 touch-manipulation ${
+                isActive
+                  ? 'bg-gradient-to-tr from-[#e50914] via-[#f42b38] to-[#ff6b4a] text-white shadow-[0_6px_18px_rgba(229,9,20,0.45)] scale-105'
+                  : 'text-neutral-400 hover:text-white hover:bg-white/10'
+              }`}
             >
-              <div className="relative">
-                <Icon 
-                  size={17} 
-                  strokeWidth={isActive ? 2.5 : 1.8} 
-                  className={`transition-all duration-200 ${
-                    isActive 
-                      ? 'scale-110 text-white drop-shadow-[0_2px_8px_rgba(255,255,255,0.4)]' 
-                      : 'text-neutral-400 group-hover:text-white'
-                  }`}
-                />
-              </div>
-              <span className={`text-[9px] sm:text-[10.5px] font-semibold tracking-tight whitespace-nowrap transition-colors duration-200 mt-0.5 ${
-                isActive ? 'text-white font-bold' : 'text-neutral-400'
-              }`}>
-                {item.label}
-              </span>
+              <Icon
+                size={20}
+                strokeWidth={isActive ? 2.4 : 1.9}
+                className="transition-transform duration-200"
+              />
             </button>
           );
         })}

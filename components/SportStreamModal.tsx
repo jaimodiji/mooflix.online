@@ -29,9 +29,11 @@ interface SportStreamModalProps {
 
 interface UnifiedSportServer extends StreamSource {
   isDirectHls?: boolean;
+  customSources?: StreamSourceOption[];
 }
 
 const PROXIED_SPORTS_HOSTS = [
+  'ondemand.st',
   'bintv-sources',
   'taifood-blog',
   'modiplay',
@@ -70,12 +72,17 @@ function isCustomPlayableUrl(url: string): boolean {
   if (!url) return false;
   const trimmed = url.trim();
   const lower = trimmed.toLowerCase();
-  if (lower.includes('messi.damitv.st/c/')) return false;
+  let decoded = lower;
+  try {
+    decoded = decodeURIComponent(lower);
+  } catch {}
+  if (lower.includes('messi.damitv.st/c/') || decoded.includes('messi.damitv.st/c/')) {
+    return false;
+  }
   if (lower.startsWith('/api/stream-proxy')) return true;
   try {
     const parsed = new URL(trimmed, 'https://mooflix.online');
-    const inner = parsed.searchParams.get('url') || trimmed;
-    const path = new URL(inner, 'https://mooflix.online').pathname.toLowerCase();
+    const path = parsed.pathname.toLowerCase();
     return /\.(m3u8|mp4|m4v|webm)$/i.test(path);
   } catch {
     return /\.(m3u8|mp4|m4v|webm)(\?|$)/i.test(lower);
@@ -153,17 +160,50 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
 
       const ondemandId = extractOndemandStreamId(match, baseSources);
       let hlsServers: UnifiedSportServer[] = [];
+      let hlsFallbackEmbedUrl = '';
 
-      if (ondemandId) {
+      const alreadyHasDirectFeeds = (baseSources || []).some((s) =>
+        isCustomPlayableUrl((s.embedUrl || '').trim())
+      );
+      const candidateEmbeds = Array.from(
+        new Set(
+          (baseSources || [])
+            .map((s) => (s.embedUrl || '').trim())
+            .filter((u) => /^https?:\/\//i.test(u) && !isCustomPlayableUrl(u))
+        )
+      ).slice(0, 6);
+      const channelHints = Array.from(
+        new Set(
+          (baseSources || [])
+            .map((s) => (s.serverName || '').trim())
+            .filter((name) => Boolean(name) && !/^server\s*\d+$/i.test(name))
+        )
+      ).slice(0, 6);
+      const isChannelEntry =
+        String(match.id || '').startsWith('channel-') ||
+        Boolean(match.rawOnDemandStream?.always_live) ||
+        String(match.league || '').toLowerCase().includes('24/7');
+
+      if (!alreadyHasDirectFeeds && (ondemandId || candidateEmbeds.length > 0 || isChannelEntry)) {
         try {
           const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-          const timer = controller ? setTimeout(() => controller.abort(), 5500) : null;
-          const res = await fetch(`/api/sports-hls?id=${encodeURIComponent(ondemandId)}`, {
+          const timer = controller ? setTimeout(() => controller.abort(), 5800) : null;
+          const params = new URLSearchParams();
+          if (ondemandId) params.set('id', ondemandId);
+          if (match.title) params.set('title', match.title);
+          if (isChannelEntry) params.set('isChannel', '1');
+          if (candidateEmbeds.length > 0) params.set('embeds', JSON.stringify(candidateEmbeds));
+          if (channelHints.length > 0) params.set('channels', JSON.stringify(channelHints));
+
+          const res = await fetch(`/api/sports-hls?${params.toString()}`, {
             signal: controller?.signal,
           });
           if (timer) clearTimeout(timer);
           if (res.ok) {
             const data = await res.json();
+            if (typeof data?.fallbackEmbedUrl === 'string' && data.fallbackEmbedUrl.trim().startsWith('http')) {
+              hlsFallbackEmbedUrl = data.fallbackEmbedUrl.trim();
+            }
             if (Array.isArray(data?.streams) && data.streams.length > 0) {
               hlsServers = data.streams.map((hs: any, i: number) => ({
                 id: hs.id || `sports-hls-${i + 1}`,
@@ -171,7 +211,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
                 language: 'English',
                 hd: hs.hd !== false,
                 embedUrl: String(hs.url || ''),
-                source: `Server ${i + 1}`,
+                source: 'Server 1',
                 serverName: hs.label || `Live HD ${i + 1}`,
                 isDirectHls: true,
               }));
@@ -203,18 +243,70 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
         }
       });
 
-      const seenUrls = new Set<string>();
-      const merged: UnifiedSportServer[] = [];
-      [...hlsServers, ...directBaseServers, ...iframeBaseServers].forEach((entry) => {
+      if (
+        hlsFallbackEmbedUrl &&
+        !isCustomPlayableUrl(hlsFallbackEmbedUrl) &&
+        !iframeBaseServers.some((s) => (s.embedUrl || '').trim() === hlsFallbackEmbedUrl)
+      ) {
+        iframeBaseServers.push({
+          id: `hls-fallback-embed-${iframeBaseServers.length + 1}`,
+          streamNo: iframeBaseServers.length + 1,
+          language: 'English',
+          hd: true,
+          embedUrl: hlsFallbackEmbedUrl,
+          source: 'Backup Embed',
+          serverName: 'Backup Embed Player',
+          isDirectHls: false,
+        });
+      }
+
+      // Collect all deduplicated custom-playable feeds into ONE Server 1 (Custom Player)
+      const seenDirectUrls = new Set<string>();
+      const allDirectFeeds: StreamSourceOption[] = [];
+      [...hlsServers, ...directBaseServers].forEach((entry, idx) => {
         const key = (entry.embedUrl || '').trim();
-        if (!key || seenUrls.has(key)) return;
-        seenUrls.add(key);
-        const idx = merged.length + 1;
+        if (!key || seenDirectUrls.has(key)) return;
+        seenDirectUrls.add(key);
+        allDirectFeeds.push({
+          id: entry.id || `sport-custom-${idx + 1}`,
+          label: entry.serverName || `Live HD ${idx + 1}`,
+          quality: entry.hd ? '1080p' : '720p',
+          streamType: inferCustomStreamType(key),
+          url: key,
+        });
+      });
+
+      const merged: UnifiedSportServer[] = [];
+      if (allDirectFeeds.length > 0) {
+        merged.push({
+          id: 'custom-server-1',
+          streamNo: 1,
+          language: 'English',
+          hd: true,
+          embedUrl: allDirectFeeds[0].url,
+          source: 'Server 1',
+          serverName: 'Custom Player',
+          isDirectHls: true,
+          customSources: allDirectFeeds,
+        });
+      }
+
+      const seenEmbedUrls = new Set<string>();
+      iframeBaseServers.forEach((entry) => {
+        const key = (entry.embedUrl || '').trim();
+        if (!key || seenEmbedUrls.has(key)) return;
+        seenEmbedUrls.add(key);
+        const serverNum = (allDirectFeeds.length > 0 ? merged.length : merged.length + 1) + 1;
+        const cleanLabel =
+          entry.serverName && !/^server\s*\d+$/i.test(entry.serverName.trim())
+            ? entry.serverName.trim()
+            : 'External Player';
         merged.push({
           ...entry,
-          streamNo: idx,
-          source: `Server ${idx}`,
-          serverName: entry.serverName || (entry.isDirectHls ? `Live HD ${idx}` : `Server ${idx}`),
+          streamNo: serverNum,
+          source: `Server ${serverNum}`,
+          serverName: cleanLabel,
+          isDirectHls: false,
         });
       });
 
@@ -277,9 +369,6 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
       } catch {}
     }
     onClose();
-    if (typeof window !== 'undefined') {
-      window.history.replaceState({ root: 'moflix_app', tab: 'sports' }, '', '/sports-live-tv');
-    }
   }, [onClose]);
 
   useEffect(() => {
@@ -332,7 +421,6 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     if (bypassProxy || isDirectHls || !rawEmbedUrl || !rawEmbedUrl.startsWith('http')) return false;
     try {
       const host = new URL(rawEmbedUrl).hostname.toLowerCase();
-      if (host.includes('ondemand.st')) return false;
       return PROXIED_SPORTS_HOSTS.some((h) => host.includes(h));
     } catch {
       return false;
@@ -349,26 +437,29 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     () =>
       streams.map((s, idx) => ({
         id: String(idx + 1),
-        name: `Server ${idx + 1}`,
+        name: s.source || `Server ${s.streamNo || idx + 1}`,
         tag: s.isDirectHls
           ? `${s.hd ? '1080p HD' : '720p HD'} • Custom Player`
-          : `${s.hd ? 'HD' : 'SD'} • Backup Player`,
+          : `${s.hd ? 'HD' : 'SD'} • ${s.serverName || 'External Player'}`,
       })),
     [streams]
   );
 
   const customPreResolvedSources = useMemo<StreamSourceOption[]>(() => {
     if (!isDirectHls || !currentStream?.embedUrl) return [];
+    if (Array.isArray(currentStream.customSources) && currentStream.customSources.length > 0) {
+      return currentStream.customSources;
+    }
     return [
       {
         id: currentStream.id || `sport-${selectedStreamIndex + 1}`,
-        label: currentStream.serverName || `Server ${selectedStreamIndex + 1}`,
+        label: currentStream.serverName || currentStream.source || `Server ${selectedStreamIndex + 1}`,
         quality: currentStream.hd ? '1080p' : '720p',
         streamType: inferCustomStreamType(currentStream.embedUrl),
         url: currentStream.embedUrl,
       },
     ];
-  }, [isDirectHls, currentStream?.id, currentStream?.serverName, currentStream?.hd, currentStream?.embedUrl, selectedStreamIndex]);
+  }, [isDirectHls, currentStream, selectedStreamIndex]);
 
   const handleSelectServerById = useCallback(
     (serverId: string) => {
@@ -432,7 +523,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
               className="h-8 px-2.5 rounded-lg bg-black/40 hover:bg-white/15 text-white text-[11px] sm:text-xs font-medium flex items-center gap-1 backdrop-blur-md transition cursor-pointer shrink-0 whitespace-nowrap active:scale-95 drop-shadow"
             >
               <Server size={13} />
-              <span>Server {selectedStreamIndex + 1}</span>
+              <span>{currentStream?.source || `Server ${selectedStreamIndex + 1}`}</span>
               <ChevronDown
                 size={12}
                 className={`transition-transform ${isFeedMenuOpen ? 'rotate-180' : ''}`}
@@ -461,12 +552,12 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
                     >
                       <div className="min-w-0">
                         <div className="text-xs font-semibold truncate">
-                          Server {idx + 1}
+                          {s.source || `Server ${idx + 1}`}
                         </div>
                         <div className={`text-[10px] truncate ${isSelected ? 'text-black/70' : 'text-white/55'}`}>
                           {s.isDirectHls
                             ? `${s.hd ? '1080p HD' : '720p HD'} • Custom Player`
-                            : `${s.hd ? 'HD' : 'SD'} • Backup Player`}
+                            : `${s.hd ? 'HD' : 'SD'} • ${s.serverName || 'External Player'}`}
                         </div>
                       </div>
                       {isSelected && <Check size={13} className="shrink-0" />}
@@ -513,7 +604,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
               <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/90 gap-2.5 text-white pointer-events-none p-4">
                 <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-full border-[2.5px] border-white/25 border-t-white animate-spin" />
                 <span className="text-xs font-medium text-white/80 tracking-wide text-center">
-                  Connecting Server {selectedStreamIndex + 1}...
+                  Connecting {currentStream?.source || `Server ${selectedStreamIndex + 1}`}...
                 </span>
               </div>
             )}
@@ -522,7 +613,7 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
               <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/90 backdrop-blur-xl gap-4 text-white p-6 text-center">
                 <div className="max-w-md rounded-2xl bg-[#101018]/90 p-5 sm:p-6 space-y-4 shadow-2xl">
                   <p className="text-sm sm:text-base font-semibold text-white">
-                    Server {selectedStreamIndex + 1} did not respond in time
+                    {currentStream?.source || `Server ${selectedStreamIndex + 1}`} did not respond in time
                   </p>
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     <button

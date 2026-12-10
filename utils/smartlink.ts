@@ -69,34 +69,9 @@ export const dismissAdFreePopup = (): void => {
   }
 };
 
-export const shouldAutoShowAdFreePopup = (): boolean => {
-  if (typeof window === 'undefined') return false;
-  if (isAdFreeActive()) return false;
-  try {
-    if (sessionStorage.getItem(POPUP_SESSION_KEY) === 'true') {
-      return false;
-    }
-    const dismissedRaw = localStorage.getItem(POPUP_DISMISSED_AT_KEY);
-    if (dismissedRaw) {
-      const elapsed = Date.now() - Number(dismissedRaw);
-      if (Number.isFinite(elapsed) && elapsed >= 0 && elapsed < DISMISS_SNOOZE_MS) {
-        return false;
-      }
-    }
-    return true;
-  } catch {
-    return false;
-  }
-};
+export const shouldAutoShowAdFreePopup = (): boolean => false;
 
-export const markAdFreePopupShownInSession = (): void => {
-  if (typeof window === 'undefined') return;
-  try {
-    sessionStorage.setItem(POPUP_SESSION_KEY, 'true');
-  } catch {
-    // Ignore storage errors
-  }
-};
+export const markAdFreePopupShownInSession = (): void => {};
 
 export const formatRemainingDuration = (ms: number): string => {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000));
@@ -106,6 +81,6 @@ export const formatRemainingDuration = (ms: number): string => {
   return [hours, minutes, seconds].map((n) => String(n).padStart(2, '0')).join(':');
 };
 
-export const canTriggerSmartlink = (): boolean => Boolean(getSafeSmartlinkUrl()) && !isAdFreeActive();
+export const canTriggerSmartlink = (): boolean => false;
 
 export const triggerSmartlink = (): boolean => false;

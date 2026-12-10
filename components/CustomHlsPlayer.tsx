@@ -359,6 +359,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   const [drawerSeason, setDrawerSeason] = useState<number>(season);
   const [drawerEpisodes, setDrawerEpisodes] = useState<Episode[]>([]);
   const [loadingEpisodes, setLoadingEpisodes] = useState<boolean>(false);
+  const [sourceAttachNonce, setSourceAttachNonce] = useState<number>(0);
 
   const hideTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -379,6 +380,8 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   const userManualStreamPickRef = useRef<boolean>(false);
   const failedSourceIndicesRef = useRef<Set<number>>(new Set());
   const lastSameStreamRefreshRef = useRef<number>(0);
+  const abrCappedUntilRef = useRef<number>(0);
+  const midRecoveryCountRef = useRef<number>(0);
 
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const previewHlsRef = useRef<Hls | null>(null);
@@ -547,6 +550,8 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     userManualStreamPickRef.current = false;
     failedSourceIndicesRef.current.clear();
     lastSameStreamRefreshRef.current = 0;
+    abrCappedUntilRef.current = 0;
+    midRecoveryCountRef.current = 0;
   }, [tmdbId, mediaType, season, episode, preResolvedKey]);
 
   // Resolve stream sources list once per title/episode/retry (or apply pre-resolved sports/direct sources)
@@ -999,7 +1004,14 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
     // Fast startup guard: switch quickly when backup startup streams exist instead of hanging on buffering
     const canStartupSwitch = !userManualStreamPickRef.current && hasUntriedBackup();
-    const startupTimeoutMs = isLiveStream && hasPreResolvedSources ? 11000 : canStartupSwitch ? 7500 : 15000;
+    const startupTimeoutMs =
+      isLiveStream && hasPreResolvedSources
+        ? canStartupSwitch
+          ? 7000
+          : 10000
+        : canStartupSwitch
+          ? 7500
+          : 15000;
     watchdogTimer = window.setTimeout(() => {
       if (!mounted || settledReady || hadPlaybackThisSessionRef.current) return;
       if (videoEl.readyState >= 2 || videoEl.currentTime > 0.5) {
@@ -1011,32 +1023,55 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       );
     }, startupTimeoutMs);
 
+    const nudgePastBufferGap = (v: HTMLVideoElement): boolean => {
+      try {
+        const cur = v.currentTime || 0;
+        const buf = v.buffered;
+        for (let i = 0; i < buf.length; i++) {
+          const rStart = buf.start(i);
+          const rEnd = buf.end(i);
+          if (rStart > cur + 0.04 && rStart - cur <= 3.5 && rEnd > rStart + 0.2) {
+            v.currentTime = rStart + 0.05;
+            return true;
+          }
+        }
+      } catch {}
+      return false;
+    };
+
     // Mid-content stall & freeze recovery:
     // - Server 1 VOD recovers strictly IN-PLACE on the chosen stream (never switches streams mid-content).
-    // - Live Sports / IPTV nudges first, and hands off to backup embed server if dead for >=12s.
+    // - Live Sports / IPTV nudges first, and hands off to backup embed server/channel quickly if stalled.
     let lastNudgeAt = 0;
-    let lastWarmAt = 0;
+    let didMediaRecoverThisStall = false;
+    let didReattachThisStall = false;
     stallInterval = window.setInterval(() => {
       if (!mounted || !settledReady || didTriggerFailover) return;
-      if (Date.now() - attachedAtRef.current < 4000) return;
+      if (Date.now() - attachedAtRef.current < 3500) return;
 
       if (videoEl.paused || videoEl.ended || isScrubbingRef.current) {
         stallStartMs = 0;
         didNudgeStall = false;
+        didMediaRecoverThisStall = false;
+        didReattachThisStall = false;
         lastObservedTime = videoEl.currentTime;
         return;
       }
 
-      if (Math.abs(videoEl.currentTime - lastObservedTime) >= 0.1) {
+      if (Math.abs(videoEl.currentTime - lastObservedTime) >= 0.08) {
         lastObservedTime = videoEl.currentTime;
         stallStartMs = 0;
         didNudgeStall = false;
+        didMediaRecoverThisStall = false;
+        didReattachThisStall = false;
         return;
       }
 
       if (videoEl.readyState >= 3) {
         stallStartMs = 0;
         didNudgeStall = false;
+        didMediaRecoverThisStall = false;
+        didReattachThisStall = false;
         return;
       }
 
@@ -1048,42 +1083,76 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       const now = Date.now();
       const stalledForMs = now - stallStartMs;
 
-      if (stalledForMs >= 3000 && now - lastNudgeAt >= 5000) {
+      // Stage 1 (>= 2.8s): Jump past MSE buffer holes, drop ABR to lowest level temporarily, and resume load
+      if (stalledForMs >= 2800 && now - lastNudgeAt >= 4000) {
         lastNudgeAt = now;
         didNudgeStall = true;
+        nudgePastBufferGap(videoEl);
         if (hlsRef.current) {
           try {
+            if ((hlsRef.current.levels?.length || 0) > 1 && selectedQualityIndex === -1) {
+              hlsRef.current.autoLevelCapping = 0;
+              hlsRef.current.nextLoadLevel = 0;
+              abrCappedUntilRef.current = now + 15000;
+            }
+            hlsRef.current.startLoad(videoEl.currentTime > 0.5 ? videoEl.currentTime : -1);
+          } catch {}
+        }
+        try {
+          videoEl.play().catch(() => {});
+        } catch {}
+      }
+
+      // Stage 2 (>= 6.5s): Recover media decoder pipeline in-place
+      if (stalledForMs >= 6500 && !didMediaRecoverThisStall) {
+        didMediaRecoverThisStall = true;
+        if (hlsRef.current) {
+          try {
+            hlsRef.current.recoverMediaError();
             hlsRef.current.startLoad(videoEl.currentTime > 0.5 ? videoEl.currentTime : -1);
           } catch {}
         } else {
           try {
+            if (Number.isFinite(videoEl.currentTime) && videoEl.currentTime > 0.5) {
+              videoEl.currentTime = videoEl.currentTime + 0.12;
+            }
             videoEl.play().catch(() => {});
           } catch {}
         }
-        if (!hasPreResolvedSources && !userManualStreamPickRef.current) {
-          const untried = getUntriedSourceIndices(activeSourceIndex);
-          if (untried.length > 0 && now - lastWarmAt >= 12000) {
-            lastWarmAt = now;
-            const targetIdx = untried[0];
-            warmedCandidateIdx = targetIdx;
-            warmedCandidateOk = null;
-            probeCandidateQuick(targetIdx).then((ok) => {
-              if (mounted && warmedCandidateIdx === targetIdx) {
-                warmedCandidateOk = ok;
-              }
+      }
+
+      // Stage 3 (>= 10.5s): Switch live channel/embed OR refresh/re-attach the SAME VOD stream at last good time
+      if (stalledForMs >= 10500) {
+        if (isLiveStream && hasPreResolvedSources) {
+          advanceOrFail(
+            `Live stream interrupted on ${activeServerLabel}. Switching to backup server...`,
+            { reason: 'live_stall' }
+          );
+          return;
+        }
+
+        if (!isLiveStream && !didReattachThisStall) {
+          didReattachThisStall = true;
+          if (midRecoveryCountRef.current < 2) {
+            midRecoveryCountRef.current += 1;
+            const resumeAt = Math.max(videoEl.currentTime || 0, lastGoodTimeRef.current || 0);
+            if (resumeAt > 1) {
+              switchResumeTimeRef.current = resumeAt;
+              lastGoodTimeRef.current = resumeAt;
+            }
+            tryRefreshSameStreamUrl().then((refreshed) => {
+              if (!mounted || refreshed) return;
+              setSourceAttachNonce((n) => n + 1);
             });
+          } else {
+            advanceOrFail(
+              'Playback interrupted on Server 1. Please retry or switch to Server 2 or Server 3.',
+              { allowTokenRefresh: true }
+            );
           }
         }
       }
-
-      // Only Live Sports/IPTV auto-falls back to backup embed player if live stream dies mid-watch
-      if (isLiveStream && hasPreResolvedSources && stalledForMs >= 12000) {
-        advanceOrFail(
-          `Live stream interrupted on ${activeServerLabel}. Switching to backup server...`,
-          { reason: 'live_stall' }
-        );
-      }
-    }, 1500);
+    }, 1200);
 
     const sourceKind = inferStreamType(activeSource);
 
@@ -1142,13 +1211,22 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       videoEl.src = activeSource.url;
       videoEl.load();
     } else if (Hls.isSupported()) {
-      const navDownlinkMbps = Number((navigator as any)?.connection?.downlink || 0);
-      const estimatedBps =
-        Number.isFinite(navDownlinkMbps) && navDownlinkMbps > 0
-          ? Math.max(350_000, Math.min(6_000_000, Math.round(navDownlinkMbps * 1_000_000 * 0.75)))
-          : 1_500_000;
+      const conn = (navigator as any)?.connection || (navigator as any)?.mozConnection || (navigator as any)?.webkitConnection;
+      const navDownlinkMbps = Number(conn?.downlink || 0);
+      const effectiveType = String(conn?.effectiveType || '').toLowerCase();
+      const saveData = Boolean(conn?.saveData);
+      const isSlowConn = saveData || effectiveType === 'slow-2g' || effectiveType === '2g' || effectiveType === '3g';
+      const isMobileViewport = typeof window !== 'undefined' && window.innerWidth <= 768;
 
-      // Compute exact resume timestamp BEFORE loading so hls.js starts fetching segments right at target time (zero wasted 0:00 buffer)
+      const estimatedBps = isSlowConn
+        ? 450_000
+        : Number.isFinite(navDownlinkMbps) && navDownlinkMbps > 0
+          ? Math.max(350_000, Math.min(4_500_000, Math.round(navDownlinkMbps * 1_000_000 * 0.7)))
+          : isMobileViewport
+            ? 950_000
+            : 1_500_000;
+
+      // Compute exact resume timestamp BEFORE loading so hls.js starts fetching segments right at target time
       let initialStartPos = -1;
       if (!isLiveStream) {
         if (switchResumeTimeRef.current !== null && switchResumeTimeRef.current > 1) {
@@ -1164,40 +1242,48 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
       const fastFailMode = hasUntriedBackup() && !userManualStreamPickRef.current;
 
+      // Lightweight adaptive buffering: prevents mobile bandwidth starvation & RAM spikes while staying smooth
+      const backBufferLength = isLiveStream ? (isSlowConn ? 8 : isMobileViewport ? 10 : 12) : isSlowConn ? 14 : isMobileViewport ? 18 : 24;
+      const maxBufferLength = isLiveStream ? (isSlowConn ? 12 : isMobileViewport ? 16 : 20) : isSlowConn ? 18 : isMobileViewport ? 28 : 38;
+      const maxMaxBufferLength = isLiveStream ? (isSlowConn ? 24 : isMobileViewport ? 32 : 40) : isSlowConn ? 36 : isMobileViewport ? 56 : 72;
+      const maxBufferSize = isLiveStream
+        ? (isSlowConn ? 16 : isMobileViewport ? 24 : 32) * 1000 * 1000
+        : (isSlowConn ? 24 : isMobileViewport ? 42 : 60) * 1000 * 1000;
+
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
-        startFragPrefetch: true,
+        startFragPrefetch: !isSlowConn,
         autoStartLoad: true,
         startPosition: initialStartPos > 1 ? initialStartPos : -1,
-        backBufferLength: isLiveStream ? 20 : 40,
-        maxBufferLength: isLiveStream ? 45 : 240,
-        maxMaxBufferLength: isLiveStream ? 90 : 480,
-        maxBufferSize: isLiveStream ? 60 * 1000 * 1000 : 220 * 1000 * 1000,
-        maxBufferHole: 0.5,
+        backBufferLength,
+        maxBufferLength,
+        maxMaxBufferLength,
+        maxBufferSize,
+        maxBufferHole: 0.6,
         highBufferWatchdogPeriod: 2,
-        nudgeOffset: 0.2,
-        nudgeMaxRetry: 12,
+        nudgeOffset: 0.25,
+        nudgeMaxRetry: 10,
         liveSyncDurationCount: 3,
-        liveMaxLatencyDurationCount: 10,
-        startLevel: -1,
+        liveMaxLatencyDurationCount: 9,
+        startLevel: isSlowConn ? 0 : -1,
         capLevelToPlayerSize: true,
         abrEwmaDefaultEstimate: estimatedBps,
         abrEwmaFastLive: 3,
-        abrEwmaSlowLive: 9,
+        abrEwmaSlowLive: 8,
         abrEwmaFastVoD: 2.5,
-        abrEwmaSlowVoD: 8,
-        abrBandWidthFactor: 0.8,
-        abrBandWidthUpFactor: 0.65,
-        manifestLoadingTimeOut: isLiveStream ? 9000 : fastFailMode ? 6500 : 14000,
-        manifestLoadingMaxRetry: isLiveStream ? 2 : fastFailMode ? 1 : 5,
-        manifestLoadingRetryDelay: 500,
-        levelLoadingTimeOut: isLiveStream ? 9000 : fastFailMode ? 7000 : 14000,
-        levelLoadingMaxRetry: isLiveStream ? 2 : fastFailMode ? 1 : 6,
-        levelLoadingRetryDelay: 500,
-        fragLoadingTimeOut: isLiveStream ? 9000 : 18000,
-        fragLoadingMaxRetry: isLiveStream ? 2 : 8,
-        fragLoadingRetryDelay: 500,
+        abrEwmaSlowVoD: 7,
+        abrBandWidthFactor: 0.78,
+        abrBandWidthUpFactor: 0.6,
+        manifestLoadingTimeOut: isLiveStream ? 7000 : fastFailMode ? 6500 : 12000,
+        manifestLoadingMaxRetry: isLiveStream ? 1 : fastFailMode ? 1 : 4,
+        manifestLoadingRetryDelay: 450,
+        levelLoadingTimeOut: isLiveStream ? 7000 : fastFailMode ? 7000 : 12000,
+        levelLoadingMaxRetry: isLiveStream ? 1 : fastFailMode ? 1 : 4,
+        levelLoadingRetryDelay: 450,
+        fragLoadingTimeOut: isLiveStream ? 7500 : 14000,
+        fragLoadingMaxRetry: isLiveStream ? 3 : 6,
+        fragLoadingRetryDelay: 450,
       });
       hlsRef.current = hls;
       let lastAppliedAudioCount = 0;
@@ -1277,12 +1363,37 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
         if (details === Hls.ErrorDetails.BUFFER_FULL_ERROR) {
           try {
-            hls.config.maxBufferLength = Math.max(30, Math.floor(hls.config.maxBufferLength / 2));
-            hls.config.maxBufferSize = Math.max(30 * 1000 * 1000, Math.floor(hls.config.maxBufferSize / 2));
+            hls.config.maxBufferLength = Math.max(14, Math.floor(hls.config.maxBufferLength / 2));
+            hls.config.maxBufferSize = Math.max(16 * 1000 * 1000, Math.floor(hls.config.maxBufferSize / 2));
           } catch {}
         }
 
-        if (!errData.fatal) return;
+        if (!errData.fatal) {
+          if (
+            details === Hls.ErrorDetails.BUFFER_STALLED_ERROR ||
+            details === Hls.ErrorDetails.BUFFER_NUDGE_ON_STALL
+          ) {
+            nudgePastBufferGap(videoEl);
+            if ((hls.levels?.length || 0) > 1 && selectedQualityIndex === -1) {
+              try {
+                hls.autoLevelCapping = 0;
+                abrCappedUntilRef.current = Date.now() + 12000;
+              } catch {}
+            }
+          } else if (
+            details === Hls.ErrorDetails.FRAG_LOAD_ERROR ||
+            details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT
+          ) {
+            if ((hls.levels?.length || 0) > 1 && selectedQualityIndex === -1) {
+              try {
+                hls.autoLevelCapping = 0;
+                hls.nextLoadLevel = 0;
+                abrCappedUntilRef.current = Date.now() + 12000;
+              } catch {}
+            }
+          }
+          return;
+        }
 
         const stayStickyMidContent =
           !isLiveStream &&
@@ -1354,7 +1465,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       mounted = false;
       cleanupHls();
     };
-  }, [streamSources, activeSourceIndex]);
+  }, [streamSources, activeSourceIndex, sourceAttachNonce]);
 
   // Fetch WebVTT timeline sprite thumbnails when available
   useEffect(() => {
@@ -1405,147 +1516,33 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     return cleanupPreview;
   }, [streamSources, activeSourceIndex]);
 
-  // Eagerly pre-warm low-bandwidth preview video & anchor keyframes once playback is ready so scrubber hover previews appear instantly
+  // Snapshot the active video frame once ready (zero background network preloading so mobile startup bandwidth stays 100% dedicated to playback)
   useEffect(() => {
     if (isLiveStream || streamStatus !== 'ready' || thumbnailCues.length > 0) return;
     const activeSource = streamSources[activeSourceIndex];
     if (!activeSource?.url || !Number.isFinite(duration) || duration <= 0) return;
 
-    let cancelled = false;
-    let seedTimer: number | null = null;
+    const mainV = videoRef.current;
+    if (!mainV || mainV.readyState < 2 || mainV.videoWidth === 0) return;
 
-    const ensurePreviewElements = () => {
-      if (!previewVideoRef.current) {
-        const pv = document.createElement('video');
-        pv.muted = true;
-        pv.playsInline = true;
-        pv.preload = 'auto';
-        const kind = inferStreamType(activeSource);
-        const isDirectExtMp4 = kind === 'mp4' && /^https?:\/\//i.test(activeSource.url);
-        if (!isDirectExtMp4) pv.crossOrigin = 'anonymous';
-        previewVideoRef.current = pv;
-      }
+    try {
       if (!previewCanvasRef.current) {
         const c = document.createElement('canvas');
         c.width = 160;
         c.height = 90;
         previewCanvasRef.current = c;
       }
-      return { pv: previewVideoRef.current, canvas: previewCanvasRef.current };
-    };
-
-    const captureFrameToCache = (pv: HTMLVideoElement, canvas: HTMLCanvasElement, bucketHint?: number): string | null => {
-      try {
-        const ctx = canvas.getContext('2d');
-        if (!ctx || pv.videoWidth === 0 || pv.videoHeight === 0 || pv.readyState < 2) return null;
-        ctx.drawImage(pv, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
-        const snapped = Math.max(0, Math.min(Math.floor(duration), Math.round(pv.currentTime / 3) * 3));
-        if (previewCacheRef.current.size >= 120) {
-          const firstKey = previewCacheRef.current.keys().next().value;
-          if (typeof firstKey === 'number') previewCacheRef.current.delete(firstKey);
-        }
-        previewCacheRef.current.set(snapped, dataUrl);
-        if (typeof bucketHint === 'number') {
-          previewCacheRef.current.set(bucketHint, dataUrl);
-        }
-        return dataUrl;
-      } catch {
-        return null;
-      }
-    };
-
-    // Snapshot current main video frame immediately so cache isn't empty even at t=0
-    const mainV = videoRef.current;
-    if (mainV && mainV.readyState >= 2 && mainV.videoWidth > 0) {
-      const { canvas } = ensurePreviewElements();
+      const canvas = previewCanvasRef.current;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(mainV, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
       const snappedMain = Math.max(0, Math.min(Math.floor(duration), Math.round(mainV.currentTime / 3) * 3));
-      captureFrameToCache(mainV, canvas, snappedMain);
-    }
-
-    const warmTimer = window.setTimeout(() => {
-      if (cancelled || previewInitUrlRef.current === activeSource.url) return;
-      const { pv, canvas } = ensurePreviewElements();
-      previewInitUrlRef.current = activeSource.url;
-      previewReadyRef.current = false;
-
-      const anchorBuckets = [0.06, 0.16, 0.28, 0.4, 0.52, 0.64, 0.76, 0.88, 0.95]
-        .map((p) => Math.max(0, Math.min(Math.floor(duration), Math.round((duration * p) / 3) * 3)))
-        .filter((b, i, arr) => arr.indexOf(b) === i);
-      let seedIdx = 0;
-
-      const stepSeed = () => {
-        if (cancelled || hoverActiveRef.current) return;
-        while (seedIdx < anchorBuckets.length && previewCacheRef.current.has(anchorBuckets[seedIdx])) {
-          seedIdx += 1;
-        }
-        if (seedIdx >= anchorBuckets.length) return;
-        const target = anchorBuckets[seedIdx];
-        seedIdx += 1;
-        pv.onseeked = () => {
-          if (cancelled) return;
-          captureFrameToCache(pv, canvas, target);
-          if (!hoverActiveRef.current && seedIdx < anchorBuckets.length) {
-            seedTimer = window.setTimeout(stepSeed, 180);
-          }
-        };
-        try {
-          pv.currentTime = target;
-        } catch {}
-      };
-
-      const kind = inferStreamType(activeSource);
-      if (previewHlsRef.current) {
-        try {
-          previewHlsRef.current.destroy();
-        } catch {}
-        previewHlsRef.current = null;
-      }
-      pv.onloadedmetadata = () => {
-        if (cancelled) return;
-        previewReadyRef.current = true;
-        if (hoverActiveRef.current) {
-          pv.onseeked = () => {
-            if (cancelled) return;
-            const img = captureFrameToCache(pv, canvas, pendingPreviewBucketRef.current);
-            if (img) setPreviewThumbUrl(img);
-          };
-          try {
-            pv.currentTime = pendingPreviewBucketRef.current;
-          } catch {}
-        } else {
-          seedTimer = window.setTimeout(stepSeed, 200);
-        }
-      };
-
-      if (kind === 'hls' && Hls.isSupported()) {
-        const pHls = new Hls({
-          enableWorker: true,
-          lowLatencyMode: false,
-          startLevel: 0,
-          capLevelToPlayerSize: false,
-          maxBufferLength: 2,
-          maxMaxBufferLength: 4,
-          backBufferLength: 0,
-        });
-        pHls.autoLevelCapping = 0;
-        previewHlsRef.current = pHls;
-        pHls.loadSource(activeSource.url);
-        pHls.attachMedia(pv);
-      } else {
-        pv.src = activeSource.url;
-        pv.load();
-      }
-    }, 850);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(warmTimer);
-      if (seedTimer !== null) window.clearTimeout(seedTimer);
-    };
+      previewCacheRef.current.set(snappedMain, dataUrl);
+    } catch {}
   }, [isLiveStream, streamStatus, thumbnailCues.length, streamSources, activeSourceIndex, duration]);
 
-  // Instant frame-capture preview when hovering timeline on streams without a VTT sprite sheet
+  // On-demand frame-capture preview ONLY when hovering timeline on desktop fine-pointer devices (zero bandwidth cost on mobile)
   useEffect(() => {
     if (isLiveStream || !hoverSeek) {
       if (previewDebounceRef.current) {
@@ -1556,6 +1553,10 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     }
 
     if (thumbnailCues.length > 0) {
+      return;
+    }
+
+    if (typeof window !== 'undefined' && window.matchMedia && !window.matchMedia('(pointer: fine)').matches) {
       return;
     }
 
@@ -2223,7 +2224,16 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
               quickRefreshCountRef.current = 0;
               fatalNetRetriesRef.current = 0;
               fatalMediaRecoveriesRef.current = 0;
+              midRecoveryCountRef.current = 0;
             }
+          }
+          if (abrCappedUntilRef.current > 0 && Date.now() > abrCappedUntilRef.current && hlsRef.current) {
+            try {
+              if (selectedQualityIndex === -1) {
+                hlsRef.current.autoLevelCapping = -1;
+              }
+            } catch {}
+            abrCappedUntilRef.current = 0;
           }
           if (!isLiveStream && Number.isFinite(d) && d > 0) {
             setDuration(d);
@@ -2281,6 +2291,22 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           }
         }}
         onWaiting={() => setIsBuffering(true)}
+        onStalled={(e) => {
+          setIsBuffering(true);
+          const v = e.currentTarget;
+          try {
+            const cur = v.currentTime || 0;
+            for (let i = 0; i < v.buffered.length; i++) {
+              const rStart = v.buffered.start(i);
+              const rEnd = v.buffered.end(i);
+              if (rStart > cur + 0.04 && rStart - cur <= 3.0 && rEnd > rStart + 0.2) {
+                v.currentTime = rStart + 0.05;
+                break;
+              }
+            }
+            hlsRef.current?.startLoad(cur > 0.5 ? cur : -1);
+          } catch {}
+        }}
         onSeeking={(e) => {
           if (e.currentTarget.readyState < 3) {
             setIsBuffering(true);

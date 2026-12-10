@@ -20,13 +20,13 @@ export const CUSTOM_PLAYER_SERVERS: CustomPlayerServerConfig[] = [
     id: '3',
     name: 'Server 2',
     tag: 'Server 2',
-    desc: 'Play4U Dual Audio HD • Mirror 1',
+    desc: 'Dual Audio HD • Mirror 1',
   },
   {
     id: '4',
     name: 'Server 3',
     tag: 'Server 3',
-    desc: 'Nxsha HD • Mirror 2',
+    desc: 'Fast HD • Mirror 2',
   },
 ];
 

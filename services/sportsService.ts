@@ -433,32 +433,38 @@ export function convertOnDemandToMatch(stream: OnDemandStream): APIMatch {
 
   const matchEmbed = normalizeStreamUrl(stream.iframe || stream.embed || `https://damitv.st/embed/?id=${stream.id}`);
   const seenUrls = new Set<string>();
-  const candidateFeeds: Array<{ id: string; embedUrl: string; hd: boolean; priority: number }> = [];
+  const candidateFeeds: Array<{ id: string; embedUrl: string; hd: boolean; priority: number; serverName: string }> = [];
 
   if (Array.isArray(stream.sources) && stream.sources.length > 0) {
     stream.sources.forEach((s, idx) => {
       const embed = normalizeStreamUrl(s.embed);
       if (!embed || seenUrls.has(embed)) return;
       seenUrls.add(embed);
+      const isV542 = embed.includes('/player/hls/') && embed.includes('v=542');
+      const isPlayerHls = embed.includes('/player/hls/');
       const isEmbedExtractor = embed.includes('ondemand.st/embed/') || embed.includes('damitv.st/embed/');
-      const isDirectHls = embed.includes('/player/hls/');
-      const priority = isEmbedExtractor ? 1 : isDirectHls ? 2 : 3;
+      const priority = isV542 ? 1 : isPlayerHls ? 2 : isEmbedExtractor ? 3 : 4;
       candidateFeeds.push({
         id: `${stream.id}-${s.id || idx + 1}`,
         embedUrl: embed,
         hd: Boolean(s.hd !== 0),
         priority,
+        serverName: (s.name || '').trim() || `Server ${idx + 1}`,
       });
     });
   }
 
   if (matchEmbed && !seenUrls.has(matchEmbed)) {
     seenUrls.add(matchEmbed);
+    const isV542 = matchEmbed.includes('/player/hls/') && matchEmbed.includes('v=542');
+    const isPlayerHls = matchEmbed.includes('/player/hls/');
+    const isEmbedExtractor = matchEmbed.includes('/embed/');
     candidateFeeds.push({
       id: `${stream.id}-embed`,
       embedUrl: matchEmbed,
       hd: true,
-      priority: matchEmbed.includes('/embed/') ? 1 : matchEmbed.includes('/player/hls/') ? 2 : 3,
+      priority: isV542 ? 1 : isPlayerHls ? 2 : isEmbedExtractor ? 3 : 4,
+      serverName: `Server ${candidateFeeds.length + 1}`,
     });
   }
 
@@ -473,7 +479,7 @@ export function convertOnDemandToMatch(stream: OnDemandStream): APIMatch {
       hd: feed.hd,
       embedUrl: feed.embedUrl,
       source: srvLabel,
-      serverName: srvLabel,
+      serverName: feed.serverName || srvLabel,
       viewers: idx === 0 ? (stream.viewers || 2400) : (stream.viewers || 1500),
     });
   });
@@ -881,7 +887,7 @@ export async function fetchAllStreamsForMatch(match: APIMatch): Promise<StreamSo
         ...src,
         streamNo: n,
         source: `Server ${n}`,
-        serverName: `Server ${n}`,
+        serverName: src.serverName || `Server ${n}`,
       });
     });
     if (deduped.length > 0) return deduped;
@@ -910,7 +916,7 @@ export async function fetchAllStreamsForMatch(match: APIMatch): Promise<StreamSo
         hd: Boolean(src.hd !== 0),
         embedUrl: url,
         source: `Server ${n}`,
-        serverName: `Server ${n}`,
+        serverName: src.name || `Server ${n}`,
         viewers: match.viewers,
       });
     });
@@ -1039,14 +1045,74 @@ export const SPORT_DEFAULT_IMAGES: Record<string, string> = {
   default: 'https://images.unsplash.com/photo-1461896836934-ffe607ba8211?w=800&auto=format&fit=crop&q=80',
 };
 
-export function getSportPosterUrl(posterUrl?: string, category = 'default'): string {
-  if (posterUrl && posterUrl.startsWith('http')) return posterUrl;
-  const key = category.toLowerCase().replace(/[^a-z0-9]/g, '-');
+export const SPORT_SVG_FALLBACK =
+  "data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 640 360'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%2310121c'/%3E%3Cstop offset='100%25' stop-color='%231b0b12'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='640' height='360' fill='url(%23g)'/%3E%3Ccircle cx='320' cy='180' r='54' fill='%23e50914' fill-opacity='0.18' stroke='%23e50914' stroke-opacity='0.55' stroke-width='2'/%3E%3Cpolygon points='306,154 306,206 350,180' fill='%23ffffff' fill-opacity='0.9'/%3E%3C/svg%3E";
+
+export function unescapeImgUrl(raw?: string): string {
+  if (!raw) return '';
+  let clean = String(raw).trim().replace(/&amp;/gi, '&');
+  if (clean.startsWith('//')) clean = `https:${clean}`;
+  return clean;
+}
+
+export function getSportFallbackImage(category = 'default'): string {
+  const key = (category || 'default').toLowerCase().replace(/[^a-z0-9]/g, '-');
   return SPORT_DEFAULT_IMAGES[key] || SPORT_DEFAULT_IMAGES.default;
 }
 
+export function getSportPosterUrl(posterUrl?: string, category = 'default'): string {
+  const clean = unescapeImgUrl(posterUrl);
+  if (clean.startsWith('http://')) {
+    return `/api/image-proxy?url=${encodeURIComponent(clean)}`;
+  }
+  if (clean.startsWith('https://')) {
+    return clean;
+  }
+  return getSportFallbackImage(category);
+}
+
 export function getTeamBadgeUrl(badge?: string): string {
-  return badge || '';
+  const clean = unescapeImgUrl(badge);
+  if (!clean) return '';
+  if (clean.startsWith('http://')) {
+    return `/api/image-proxy?url=${encodeURIComponent(clean)}`;
+  }
+  if (clean.startsWith('https://')) {
+    return clean;
+  }
+  return '';
+}
+
+export function handleSportImageError(
+  e: { currentTarget: HTMLImageElement },
+  rawOriginalUrl?: string,
+  category = 'default'
+): void {
+  const img = e.currentTarget;
+  const cleanOrig = unescapeImgUrl(rawOriginalUrl);
+
+  if (
+    !img.dataset.proxyTried &&
+    cleanOrig &&
+    /^https?:\/\//i.test(cleanOrig) &&
+    !img.src.includes('/api/image-proxy')
+  ) {
+    img.dataset.proxyTried = '1';
+    img.src = `/api/image-proxy?url=${encodeURIComponent(cleanOrig)}`;
+    return;
+  }
+
+  const fallback = getSportFallbackImage(category);
+  if (!img.dataset.fallbackTried && img.src !== fallback) {
+    img.dataset.fallbackTried = '1';
+    img.src = fallback;
+    return;
+  }
+
+  if (!img.dataset.svgTried) {
+    img.dataset.svgTried = '1';
+    img.src = SPORT_SVG_FALLBACK;
+  }
 }
 
 // PPV VOD backward-compatibility fallbacks

@@ -207,6 +207,7 @@ interface ProbeOutcome {
   status?: number;
   referer: string;
   allowDirectCors: boolean;
+  isMatroska?: boolean;
 }
 
 async function probeStreamWithReferer(
@@ -236,7 +237,7 @@ async function probeStreamWithReferer(
         headers,
         redirect: "follow",
       },
-      2200
+      2800
     );
     const finalUrl = res.url || streamUrl;
     if (!isSafeExternalHttpUrl(finalUrl)) {
@@ -246,10 +247,12 @@ async function probeStreamWithReferer(
     const ct = (res.headers.get("content-type") || "").toLowerCase();
     const acao = (res.headers.get("access-control-allow-origin") || "").trim();
 
-    if (!res.ok || ct.includes("video/x-matroska")) {
+    if (!res.ok) {
       res.body?.cancel().catch(() => {});
       return { ok: false, status: res.status, referer, allowDirectCors: false };
     }
+
+    const isMatroska = ct.includes("video/x-matroska") || /\.mkv(\?|$)/i.test(finalUrl);
 
     const mayBeDisguisedText =
       ct.includes("text/plain") ||
@@ -261,11 +264,11 @@ async function probeStreamWithReferer(
       if (!sample.startsWith("#EXTM3U")) {
         return { ok: false, status: res.status, referer, allowDirectCors: false };
       }
-      return { ok: true, status: res.status, referer, allowDirectCors: acao === "*" };
+      return { ok: true, status: res.status, referer, allowDirectCors: acao === "*", isMatroska };
     }
 
     res.body?.cancel().catch(() => {});
-    return { ok: true, status: res.status, referer, allowDirectCors: acao === "*" };
+    return { ok: true, status: res.status, referer, allowDirectCors: acao === "*", isMatroska };
   } catch {
     return { ok: false, referer, allowDirectCors: false };
   }
@@ -328,18 +331,18 @@ export async function getNxshaPayloadKey(forceRefresh = false): Promise<string |
       const htmlRes = await fetchWithTimeout(
         `${NXSHA_BASE_URL}/embed/movie/550`,
         { headers: { "User-Agent": DEFAULT_UA, Accept: "text/html" } },
-        3000
+        4000
       );
       if (!htmlRes.ok) return null;
       const html = await htmlRes.text();
-      // Prioritize page chunks at the tail and skip runtime/turbopack/polyfill chunks to stay lean on edge workers
+      // Prioritize page chunks at the tail and skip runtime/turbopack/polyfill chunks
       const rawChunks = Array.from(
         new Set(html.match(/\/_next\/static\/chunks\/[^"'\s<>]+\.js/g) || [])
       );
       const filteredChunks = rawChunks
         .filter((c) => !/(turbopack|webpack|polyfills|framework|main-app)/i.test(c))
         .reverse()
-        .slice(0, 6);
+        .slice(0, 14);
 
       const extractKeyFromJs = (jsText: string): string | null => {
         const idx = jsText.indexOf("AES.decrypt(");
@@ -350,11 +353,11 @@ export async function getNxshaPayloadKey(forceRefresh = false): Promise<string |
       };
 
       const nestedSet = new Set<string>();
-      for (let i = 0; i < filteredChunks.length; i += 3) {
-        const batch = filteredChunks.slice(i, i + 3);
+      for (let i = 0; i < filteredChunks.length; i += 5) {
+        const batch = filteredChunks.slice(i, i + 5);
         const bodies = await Promise.all(
           batch.map((chunkPath) =>
-            fetchWithTimeout(`${NXSHA_BASE_URL}${chunkPath}`, { headers: { "User-Agent": DEFAULT_UA } }, 3500)
+            fetchWithTimeout(`${NXSHA_BASE_URL}${chunkPath}`, { headers: { "User-Agent": DEFAULT_UA } }, 3800)
               .then((r) => (r.ok ? r.text() : ""))
               .catch(() => "")
           )
@@ -372,12 +375,12 @@ export async function getNxshaPayloadKey(forceRefresh = false): Promise<string |
         }
       }
 
-      const nestedChunks = Array.from(nestedSet).reverse().slice(0, 5);
-      for (let i = 0; i < nestedChunks.length; i += 3) {
-        const batch = nestedChunks.slice(i, i + 3);
+      const nestedChunks = Array.from(nestedSet).reverse().slice(0, 10);
+      for (let i = 0; i < nestedChunks.length; i += 5) {
+        const batch = nestedChunks.slice(i, i + 5);
         const bodies = await Promise.all(
           batch.map((chunkPath) =>
-            fetchWithTimeout(`${NXSHA_BASE_URL}${chunkPath}`, { headers: { "User-Agent": DEFAULT_UA } }, 3500)
+            fetchWithTimeout(`${NXSHA_BASE_URL}${chunkPath}`, { headers: { "User-Agent": DEFAULT_UA } }, 3800)
               .then((r) => (r.ok ? r.text() : ""))
               .catch(() => "")
           )
@@ -472,7 +475,11 @@ function sourceLanguagePriority(src: ResolvedSource): number {
 }
 
 function formatNxshaLabel(provider: string, rawLabel?: string, rawQuality?: string): string {
-  const clean = (rawLabel || rawQuality || "").replace(/\s*-\s*\[NX\]/gi, "").trim();
+  const clean = (rawLabel || rawQuality || "")
+    .replace(/\s*-\s*\[NX\]/gi, "")
+    .replace(/\b(nxsha|play4u)\b/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
   if (provider === "purstream") {
     return clean.includes("1080") ? "Adaptive 1080p • Multi-Audio" : "Adaptive HD • Multi-Audio";
   }
@@ -483,16 +490,31 @@ function formatNxshaLabel(provider: string, rawLabel?: string, rawQuality?: stri
     const cleaned = clean.replace(/^[^|]+\|\s*/i, "").trim();
     return cleaned ? `Nitro HD • ${cleaned}` : "Nitro HD • Multi-Audio";
   }
+  if (provider === "watchout") {
+    return clean ? `Stream HLS • ${clean}` : "Stream HLS • Multi";
+  }
+  if (provider === "vixolity") {
+    return clean ? `Fast HLS • ${clean}` : "Fast HLS • HD";
+  }
+  if (provider === "ophim") {
+    return clean ? `Global HLS • ${clean}` : "Global HLS • HD";
+  }
   if (provider === "castle") {
     return clean ? `Cloud HD • ${clean}` : "Cloud HD • HLS";
   }
   if (provider === "mahalala") {
     return clean ? `Direct MP4 • ${clean}` : "Direct MP4 • HD";
   }
-  if (provider === "watchout") {
-    return "Backup HLS • Multi";
+  if (provider === "streamflix") {
+    return clean ? `Fast MP4 • ${clean}` : "Fast MP4 • HD";
   }
-  return clean || `${provider.toUpperCase()} HD`;
+  if (provider === "hdhub4u") {
+    return clean ? `Direct HD MP4 • ${clean}` : "Direct HD MP4";
+  }
+  if (provider === "k4khdhub") {
+    return clean ? `Ultra MP4 • ${clean}` : "Ultra MP4 • HD";
+  }
+  return clean || "Adaptive HD Stream";
 }
 
 function isNxshaUrlCompatible(
@@ -537,11 +559,17 @@ async function resolveNxshaSources(
   if (!activeKey) return [];
 
   const providers: Array<{ scraper: string; preferRef: string; fallbackRef: string; maxPick: number }> = [
-    { scraper: "nitro", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: 2 },
-    { scraper: "icemango", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: 1 },
-    { scraper: "purstream", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: 1 },
-    { scraper: "castle", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: 2 },
-    { scraper: "mahalala", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: 2 },
+    { scraper: "nitro", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: 3 },
+    { scraper: "icemango", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: 2 },
+    { scraper: "purstream", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: 2 },
+    { scraper: "watchout", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: 2 },
+    { scraper: "vixolity", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: 2 },
+    { scraper: "ophim", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: 2 },
+    { scraper: "castle", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: 4 },
+    { scraper: "mahalala", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: 3 },
+    { scraper: "streamflix", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: 2 },
+    { scraper: "hdhub4u", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: 3 },
+    { scraper: "k4khdhub", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: 3 },
   ];
 
   const embedReferer = isTv
@@ -575,7 +603,7 @@ async function resolveNxshaSources(
           Accept: "application/json",
         },
       },
-      3000
+      4200
     );
     if (!res.ok) return { sources: [], decryptFailed: false };
     const json: any = await res.json();
@@ -618,7 +646,7 @@ async function resolveNxshaSources(
         const rawUrl = item.url.trim();
         const kind = detectStreamType(rawUrl, item.type);
         let probe = await probeStreamWithReferer(rawUrl, cfg.preferRef, item.type);
-        if (!probe.ok && (probe.status === 401 || probe.status === 403) && cfg.fallbackRef !== cfg.preferRef) {
+        if (!probe.ok && cfg.fallbackRef !== cfg.preferRef) {
           probe = await probeStreamWithReferer(rawUrl, cfg.fallbackRef, item.type);
         }
         if (!probe.ok) return null;
@@ -632,9 +660,12 @@ async function resolveNxshaSources(
         return {
           id: `nx-${cfg.scraper}-${idx}`,
           label,
-          quality: String(item.quality || item.label || "HD").replace(/\s*-\s*\[NX\]/gi, "").trim() || "HD",
+          quality: String(item.quality || item.label || "HD")
+            .replace(/\s*-\s*\[NX\]/gi, "")
+            .replace(/\b(nxsha|play4u)\b/gi, "")
+            .trim() || "HD",
           streamType: kind,
-          isHevc: isHevcMp4Url(rawUrl),
+          isHevc: isHevcMp4Url(rawUrl) || Boolean(probe.isMatroska),
           url: finalUrl,
         } as ResolvedSource;
       })
@@ -1018,7 +1049,7 @@ async function resolvePlay4uSources(
     : `https://play4u.org/${encodeURIComponent(imdbId)}`;
 
   try {
-    const res = await fetchWithTimeout(
+    let res = await fetchWithTimeout(
       pageUrl,
       {
         headers: {
@@ -1027,8 +1058,21 @@ async function resolvePlay4uSources(
           Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
         },
       },
-      3200
+      4800
     );
+    if (!res.ok) {
+      res = await fetchWithTimeout(
+        pageUrl,
+        {
+          headers: {
+            "User-Agent": DEFAULT_UA,
+            Referer: "https://play4u.org/",
+            Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
+          },
+        },
+        4500
+      );
+    }
     if (!res.ok) return { sources: [] };
     const html = await res.text();
     const sealKey =
@@ -1050,15 +1094,16 @@ async function resolvePlay4uSources(
     if (rawStreams.length === 0) return { sources: [] };
 
     let resolvedVtt: string | undefined;
-    const candidates = rawStreams.slice(0, 3);
+    const candidates = rawStreams.slice(0, 4);
     const settled = await Promise.all(
       candidates.map(async (st, idx) => {
-        const rawM3u8 = unsealPlay4uValue(st?.m3u8_url || st?.hls || "", sealKey);
+        const rawM3u8 = unsealPlay4uValue(st?.m3u8_url || st?.hls || st?.stream_url || st?.url || "", sealKey);
         if (!rawM3u8 || !isSafeExternalHttpUrl(rawM3u8)) return null;
-        let probe = await probeStreamWithReferer(rawM3u8, PLAY4U_REFERER, "hls");
-        if (!probe.ok) {
-          probe = await probeStreamWithReferer(rawM3u8, NO_REFERER, "hls");
-        }
+        const [refProbe, noRefProbe] = await Promise.all([
+          probeStreamWithReferer(rawM3u8, PLAY4U_REFERER, "hls"),
+          probeStreamWithReferer(rawM3u8, NO_REFERER, "hls"),
+        ]);
+        const probe = refProbe.ok ? refProbe : noRefProbe;
         if (!probe.ok) return null;
 
         if (!resolvedVtt) {
@@ -1072,7 +1117,7 @@ async function resolvePlay4uSources(
           ? st.languages.map((l: any) => String(l?.name || l?.code || "").trim()).filter(Boolean)
           : [];
         const langText = langs.length > 1 ? "Multi-Audio" : langs[0] || "";
-        const label = langText ? `Play4U HD • ${langText}` : "Play4U HD • Adaptive";
+        const label = langText ? `Dual Audio VIP • ${langText}` : "Dual Audio VIP • Adaptive";
 
         return {
           id: `play4u-${idx}`,
@@ -1112,7 +1157,7 @@ async function lookupImdbIdForTmdb(
     const extRes = await fetchWithTimeout(
       `https://api.themoviedb.org/3/${isTv ? "tv" : "movie"}/${encodeURIComponent(tmdbId)}/external_ids?api_key=${tmdbApiKey}`,
       {},
-      1400
+      2500
     );
     if (extRes.ok) {
       const extData: any = await extRes.json();
@@ -1197,7 +1242,7 @@ export async function handleCustomPlayerStreamResolve(
     const racedP4 = await Promise.race([
       play4uPromise,
       new Promise<{ sources: ResolvedSource[]; thumbnailsUrl?: string }>((resolve) =>
-        setTimeout(() => resolve({ sources: [] }), 900)
+        setTimeout(() => resolve({ sources: [] }), 5000)
       ),
     ]);
     play4uHit = racedP4;
@@ -1271,7 +1316,7 @@ export async function handleCustomPlayerStreamResolve(
   if (cleanedSources.length > 0) {
     const payload = {
       available: true,
-      provider: nitroHls.length > 0 ? "nitro" : nxshaHls.length > 0 ? "nxsha" : play4uHit.sources.length > 0 ? "play4u" : standardPrimary.length > 0 ? "primary" : "backup",
+      provider: nitroHls.length > 0 ? "nitro" : nxshaHls.length > 0 ? "fast-mirror" : play4uHit.sources.length > 0 ? "dual-audio" : standardPrimary.length > 0 ? "primary" : "backup",
       resolvedTmdbId: tmdbId,
       streamUrl: cleanedSources[0].url,
       sources: cleanedSources,

@@ -12,18 +12,10 @@ if (!rootElement) {
   throw new Error("Could not find root element to mount to");
 }
 
-// Recover gracefully if a new deployment invalidated an old hashed lazy JS chunk
+// Prevent unexpected automatic page reloads on transient chunk preload hiccups
 window.addEventListener('vite:preloadError', (event) => {
   event.preventDefault?.();
-  try {
-    const lastReload = Number(sessionStorage.getItem('mooflix_preload_reload_ts') || '0');
-    if (Date.now() - lastReload > 20000) {
-      sessionStorage.setItem('mooflix_preload_reload_ts', String(Date.now()));
-      window.location.reload();
-    }
-  } catch {
-    window.location.reload();
-  }
+  console.warn('Ignored preload error without reloading page:', event);
 });
 
 // Global error handler for uncaught module/promise errors (prevents third-party embed script rejections from crashing the app)

@@ -35,11 +35,12 @@ const CORE_PAGES: SitemapEntry[] = [
 
 async function fetchTmdbJson(endpoint: string): Promise<any> {
   try {
-    const res = await fetch(`${TMDB_BASE}${endpoint}&api_key=${API_KEY}&language=en-US`);
+    const res = await fetch(`${TMDB_BASE}${endpoint}&api_key=${API_KEY}&language=en-US`, {
+      signal: AbortSignal.timeout(2500),
+    });
     if (!res.ok) return null;
     return await res.json();
-  } catch (err) {
-    console.error(`Failed to fetch ${endpoint}:`, err);
+  } catch {
     return null;
   }
 }
@@ -164,8 +165,26 @@ async function generateAllSitemaps() {
     '/movie/top_rated?page=2',
   ];
 
-  for (const endpoint of movieEndpoints) {
-    const data = await fetchTmdbJson(endpoint);
+  const tvEntries: SitemapEntry[] = [];
+  const tvEndpoints = [
+    '/trending/tv/week?page=1',
+    '/trending/tv/week?page=2',
+    '/trending/tv/week?page=3',
+    '/tv/popular?page=1',
+    '/tv/popular?page=2',
+    '/tv/popular?page=3',
+    '/tv/on_the_air?page=1',
+    '/tv/on_the_air?page=2',
+    '/tv/top_rated?page=1',
+    '/tv/top_rated?page=2',
+  ];
+
+  const [moviePages, tvPages] = await Promise.all([
+    Promise.all(movieEndpoints.map((ep) => fetchTmdbJson(ep))),
+    Promise.all(tvEndpoints.map((ep) => fetchTmdbJson(ep))),
+  ]);
+
+  for (const data of moviePages) {
     if (data && Array.isArray(data.results)) {
       for (const item of data.results) {
         if (!item.id || item.adult) continue;
@@ -195,23 +214,7 @@ async function generateAllSitemaps() {
     }
   }
 
-  // 4. TV Series
-  const tvEntries: SitemapEntry[] = [];
-  const tvEndpoints = [
-    '/trending/tv/week?page=1',
-    '/trending/tv/week?page=2',
-    '/trending/tv/week?page=3',
-    '/tv/popular?page=1',
-    '/tv/popular?page=2',
-    '/tv/popular?page=3',
-    '/tv/on_the_air?page=1',
-    '/tv/on_the_air?page=2',
-    '/tv/top_rated?page=1',
-    '/tv/top_rated?page=2',
-  ];
-
-  for (const endpoint of tvEndpoints) {
-    const data = await fetchTmdbJson(endpoint);
+  for (const data of tvPages) {
     if (data && Array.isArray(data.results)) {
       for (const item of data.results) {
         if (!item.id || item.adult) continue;
@@ -241,15 +244,22 @@ async function generateAllSitemaps() {
     }
   }
 
-  // Save SEO Catalog JSON for fast server prerendering
+  // Save SEO Catalog JSON for fast server prerendering (preserve existing cached catalog if TMDB unreachable)
   const publicDir = path.resolve(process.cwd(), 'public');
   const distDir = path.resolve(process.cwd(), 'dist');
-  const catalogJson = JSON.stringify(seoCatalog, null, 2);
-  fs.writeFileSync(path.join(publicDir, 'seo-catalog.json'), catalogJson, 'utf-8');
-  if (fs.existsSync(distDir)) {
-    fs.writeFileSync(path.join(distDir, 'seo-catalog.json'), catalogJson, 'utf-8');
+  const publicCatalogPath = path.join(publicDir, 'seo-catalog.json');
+  const hasNewCatalog = Object.keys(seoCatalog.movies).length > 0 || Object.keys(seoCatalog.series).length > 0;
+  if (hasNewCatalog) {
+    const catalogJson = JSON.stringify(seoCatalog, null, 2);
+    fs.writeFileSync(publicCatalogPath, catalogJson, 'utf-8');
+    if (fs.existsSync(distDir)) {
+      fs.writeFileSync(path.join(distDir, 'seo-catalog.json'), catalogJson, 'utf-8');
+    }
+    console.log(`✅ Saved seo-catalog.json (${Object.keys(seoCatalog.movies).length} movies, ${Object.keys(seoCatalog.series).length} series)`);
+  } else if (fs.existsSync(publicCatalogPath) && fs.existsSync(distDir)) {
+    fs.copyFileSync(publicCatalogPath, path.join(distDir, 'seo-catalog.json'));
+    console.log('ℹ️ Preserved cached seo-catalog.json (TMDB unreachable during build)');
   }
-  console.log(`✅ Saved seo-catalog.json (${Object.keys(seoCatalog.movies).length} movies, ${Object.keys(seoCatalog.series).length} series)`);
 
   // Master combined list for default sitemap.xml
   const allEntries: SitemapEntry[] = [
@@ -270,11 +280,15 @@ async function generateAllSitemaps() {
   writeXmlFile('sitemap-blogs.xml', buildXmlUrlSet(blogEntries, true));
   console.log(`✅ Saved sitemap-blogs.xml (${blogEntries.length} URLs with images)`);
 
-  writeXmlFile('sitemap-movies.xml', buildXmlUrlSet(movieEntries, false));
-  console.log(`✅ Saved sitemap-movies.xml (${movieEntries.length} URLs)`);
+  if (movieEntries.length > 0) {
+    writeXmlFile('sitemap-movies.xml', buildXmlUrlSet(movieEntries, false));
+    console.log(`✅ Saved sitemap-movies.xml (${movieEntries.length} URLs)`);
+  }
 
-  writeXmlFile('sitemap-series.xml', buildXmlUrlSet(tvEntries, false));
-  console.log(`✅ Saved sitemap-series.xml (${tvEntries.length} URLs)`);
+  if (tvEntries.length > 0) {
+    writeXmlFile('sitemap-series.xml', buildXmlUrlSet(tvEntries, false));
+    console.log(`✅ Saved sitemap-series.xml (${tvEntries.length} URLs)`);
+  }
 
   // C. sitemap-index.xml pointing to section sitemaps + dynamic live sitemap
   const indexXml = buildSitemapIndex([

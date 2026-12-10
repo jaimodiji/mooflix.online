@@ -15,7 +15,8 @@ import {
   handleCustomPlayerSubtitles,
   getNxshaPayloadKey,
 } from "./server/customPlayerStream.ts";
-import { handleIptvChannelsRequest } from "./server/iptvDirectory.ts";
+import { handleIptvChannelsRequest, markIptvStreamDead } from "./server/iptvDirectory.ts";
+import { handleSportsHlsRequest } from "./server/sportsHlsResolver.ts";
 import { Readable } from "node:stream";
 
 dotenv.config();
@@ -1037,6 +1038,12 @@ app.get(["/js/xk7m9p2.js", "/js/adgeo.js", "/js/hls.min.js", "/js/p2pml.min.js"]
 });
 
 app.use("/player", async (req, res) => {
+  if (req.path && req.path.endsWith("/sb.html")) {
+    res.removeHeader("X-Frame-Options");
+    res.removeHeader("Content-Security-Policy");
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    return res.status(200).send("<!doctype html><title>ok</title>");
+  }
   const defaultUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
   const incomingUa = (req.headers["user-agent"] as string) || "";
   const ua = incomingUa.includes("Mozilla/") ? incomingUa : defaultUA;
@@ -1135,125 +1142,17 @@ const sanitizeSportsUaServer = (incomingUa?: string): string => {
   return defaultUA;
 };
 
-const sportsHlsCache = new Map<string, { payload: any; time: number }>();
-
 app.get("/api/sports-hls", async (req, res) => {
-  const rawId = ((req.query.id as string) || "").trim();
-  if (!rawId || !/^[a-zA-Z0-9._:-]{1,120}$/.test(rawId)) {
-    return res.status(400).json({ success: false, error: "Invalid stream id" });
-  }
-
-  const cached = sportsHlsCache.get(rawId);
-  if (cached && Date.now() - cached.time < 45000) {
-    res.setHeader("Cache-Control", "public, max-age=30");
-    return res.json(cached.payload);
-  }
-
   try {
-    const ua = sanitizeSportsUaServer(req.headers["user-agent"] as string);
-    let data: any = null;
-    let activeOrigin = "https://ondemand.st";
-
-    for (const origin of ["https://ondemand.st", "https://damitv.st"]) {
-      const embedUrl = `${origin}/embed/?id=${encodeURIComponent(rawId)}`;
-      const htmlRes = await fetchWithTimeout(
-        embedUrl,
-        { headers: { "User-Agent": ua, Accept: "text/html,application/xhtml+xml,*/*;q=0.8" }, redirect: "follow" },
-        5500
-      ).catch(() => null);
-      if (!htmlRes || !htmlRes.ok) continue;
-      const html = await htmlRes.text();
-      const dtk = html.match(/name=["']dtk["']\s+content=["']([^"']+)["']/i)?.[1];
-      if (!dtk) continue;
-
-      const extractRes = await fetchWithTimeout(
-        `${origin}/papi/extract-url/${encodeURIComponent(rawId)}?dtk=${encodeURIComponent(dtk)}`,
-        {
-          headers: {
-            "User-Agent": ua,
-            Referer: embedUrl,
-            Accept: "application/json",
-          },
-          redirect: "follow",
-        },
-        5500
-      ).catch(() => null);
-      if (!extractRes || !extractRes.ok) continue;
-      const parsed = await extractRes.json().catch(() => null);
-      if (parsed) {
-        data = parsed;
-        activeOrigin = origin;
-        break;
-      }
+    const fullUrl = `${req.protocol}://${req.get("host") || "localhost"}${req.originalUrl}`;
+    const result = await handleSportsHlsRequest(
+      req.headers["user-agent"] as string | undefined,
+      new URL(fullUrl)
+    );
+    if (result.cacheControl) {
+      res.setHeader("Cache-Control", result.cacheControl);
     }
-
-    if (!data) {
-      return res.json({ success: false, streams: [] });
-    }
-
-    const hlsFeeds: Array<{ id: string; label: string; url: string; hd: boolean }> = [];
-    const seen = new Set<string>();
-    const addHls = (rawUrl: unknown, label: string, hd = true) => {
-      if (typeof rawUrl !== "string") return;
-      const clean = rawUrl.trim();
-      if (!isSafeExternalHttpUrlServer(clean) || seen.has(clean)) return;
-      seen.add(clean);
-      hlsFeeds.push({
-        id: `sports-hls-${hlsFeeds.length + 1}`,
-        label,
-        url: `/api/stream-proxy?url=${encodeURIComponent(clean)}&ref=${encodeURIComponent(`${activeOrigin}/`)}`,
-        hd,
-      });
-    };
-
-    if (data?.hlsUrl) addHls(data.hlsUrl, "Live HD (Direct HLS)", true);
-    if (Array.isArray(data?.hdStreams)) {
-      data.hdStreams.forEach((s: any, idx: number) =>
-        addHls(typeof s === "string" ? s : s?.url || s?.hlsUrl || s?.streamUrl, `HD Feed ${idx + 1}`, true)
-      );
-    }
-    if (Array.isArray(data?.sdStreams)) {
-      data.sdStreams.forEach((s: any, idx: number) =>
-        addHls(typeof s === "string" ? s : s?.url || s?.hlsUrl || s?.streamUrl, `SD Feed ${idx + 1}`, false)
-      );
-    }
-    if (data?.sdUrl) addHls(data.sdUrl, "SD Feed", false);
-
-    let fallbackEmbedUrl: string | null = null;
-    if (typeof data?.embedUrl === "string") {
-      let rawEmbed = data.embedUrl.trim();
-      if (rawEmbed.startsWith("enc:")) {
-        try {
-          rawEmbed = Buffer.from(rawEmbed.slice(4), "base64").toString("utf8").split("").reverse().join("");
-        } catch {
-          rawEmbed = "";
-        }
-      }
-      if (isSafeExternalHttpUrlServer(rawEmbed)) {
-        fallbackEmbedUrl = rawEmbed;
-        if (
-          /\.(m3u8|mp4|m4v|webm)(\?|$)/i.test(rawEmbed) &&
-          !/messi\.damitv\.st\/c\//i.test(rawEmbed)
-        ) {
-          addHls(rawEmbed, "Direct Stream", true);
-        }
-      }
-    }
-
-    const payload = {
-      success: hlsFeeds.length > 0,
-      streams: hlsFeeds,
-      fallbackEmbedUrl,
-    };
-    if (hlsFeeds.length > 0) {
-      if (sportsHlsCache.size > 200) {
-        const oldest = sportsHlsCache.keys().next().value;
-        if (oldest) sportsHlsCache.delete(oldest);
-      }
-      sportsHlsCache.set(rawId, { payload, time: Date.now() });
-    }
-    res.setHeader("Cache-Control", "public, max-age=30");
-    return res.json(payload);
+    return res.status(result.status).json(result.body);
   } catch {
     return res.json({ success: false, streams: [] });
   }
@@ -1286,6 +1185,7 @@ app.all("/api/stream-proxy", async (req, res) => {
 
   const targetRaw = ((req.query.url as string) || "").trim();
   const explicitRef = ((req.query.ref as string) || "").trim();
+  const explicitDtk = ((req.query.dtk as string) || "").replace(/[\r\n]/g, "").trim().slice(0, 256);
   const explicitUaRaw = ((req.query.ua as string) || "").replace(/[\r\n]/g, "").trim().slice(0, 240);
   if (!isSafeExternalHttpUrlServer(targetRaw)) {
     return res.status(400).send("Invalid proxy URL");
@@ -1323,7 +1223,7 @@ app.all("/api/stream-proxy", async (req, res) => {
     }
     const rangeHeader = req.headers["range"] as string | undefined;
     if (rangeHeader) headers.Range = rangeHeader;
-    const dtkHeader = req.headers["x-dtk"] as string | undefined;
+    const dtkHeader = (req.headers["x-dtk"] as string | undefined) || explicitDtk;
     if (dtkHeader) headers["X-DTK"] = dtkHeader;
     const reqContentType = req.headers["content-type"] as string | undefined;
     if (reqContentType && req.method !== "GET" && req.method !== "HEAD") {
@@ -1354,7 +1254,7 @@ app.all("/api/stream-proxy", async (req, res) => {
           body: currentMethod !== "GET" && currentMethod !== "HEAD" ? reqBody : undefined,
           redirect: "manual",
         },
-        9500
+        5800
       );
       if (hopRes.status >= 300 && hopRes.status < 400) {
         const location = hopRes.headers.get("location");
@@ -1389,6 +1289,15 @@ app.all("/api/stream-proxy", async (req, res) => {
       return res.status(502).send("Stream proxy redirect limit");
     }
 
+    if (!upstreamRes.ok) {
+      upstreamRes.body?.cancel().catch(() => {});
+      if (targetRaw.toLowerCase().includes(".m3u")) {
+        markIptvStreamDead(targetRaw);
+      }
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      return res.status(upstreamRes.status >= 400 ? upstreamRes.status : 502).send("Upstream stream unavailable");
+    }
+
     const finalTargetUrl = new URL(currentUrl);
     const finalPathLower = finalTargetUrl.pathname.toLowerCase();
     const contentType = (upstreamRes.headers.get("content-type") || "application/octet-stream").toLowerCase();
@@ -1399,21 +1308,38 @@ app.all("/api/stream-proxy", async (req, res) => {
 
     res.setHeader("Access-Control-Allow-Origin", "*");
 
-    const forwardExtraParams = () => {
+    const isUpstreamSportsHost = (h: string) => {
+      const lower = h.toLowerCase();
+      return (
+        lower.includes("damitv.st") ||
+        lower.includes("ondemand.st") ||
+        lower.includes("taifood-blog.asia") ||
+        lower.includes("ppv.st") ||
+        lower.includes("ehgembxe.cfd") ||
+        lower.includes("shoewiki.click")
+      );
+    };
+
+    const forwardExtraParamsForUrl = (segAbsUrl: string) => {
       let extra = "";
-      if (finalTargetUrl.hostname.includes("damitv.st")) {
-        extra += `&ref=${encodeURIComponent(`${finalTargetUrl.origin}/`)}`;
-      } else if (explicitRef) {
-        extra += `&ref=${encodeURIComponent(explicitRef)}`;
-      } else if (finalTargetUrl.hostname.includes("ondemand.st")) {
-        extra += `&ref=${encodeURIComponent(referer)}`;
-      }
+      try {
+        const segHost = new URL(segAbsUrl).hostname.toLowerCase();
+        if (segHost.includes("damitv.st")) {
+          extra += `&ref=${encodeURIComponent(`https://${segHost}/`)}`;
+        } else if (segHost === finalTargetUrl.hostname.toLowerCase() || isUpstreamSportsHost(segHost)) {
+          if (explicitRef) {
+            extra += `&ref=${encodeURIComponent(explicitRef)}`;
+          } else if (segHost.includes("ondemand.st") || isUpstreamSportsHost(finalTargetUrl.hostname)) {
+            extra += `&ref=${encodeURIComponent(referer)}`;
+          }
+        }
+      } catch {}
+      if (explicitDtk) extra += `&dtk=${encodeURIComponent(explicitDtk)}`;
       if (explicitUaRaw) extra += `&ua=${encodeURIComponent(explicitUaRaw)}`;
       return extra;
     };
 
     const rewritePlaylistBody = (playlistText: string, basePlaylistUrl: string) => {
-      const extraParams = forwardExtraParams();
       return playlistText
         .split(/\r?\n/)
         .map((line) => {
@@ -1424,7 +1350,7 @@ app.all("/api/stream-proxy", async (req, res) => {
               try {
                 const abs = new URL(uri, basePlaylistUrl).toString();
                 if (!isSafeExternalHttpUrlServer(abs)) return `URI="${uri}"`;
-                return `URI="/api/stream-proxy?url=${encodeURIComponent(abs)}${extraParams}"`;
+                return `URI="/api/stream-proxy?url=${encodeURIComponent(abs)}${forwardExtraParamsForUrl(abs)}"`;
               } catch {
                 return `URI="${uri}"`;
               }
@@ -1433,7 +1359,7 @@ app.all("/api/stream-proxy", async (req, res) => {
           try {
             const abs = new URL(trimmed, basePlaylistUrl).toString();
             if (!isSafeExternalHttpUrlServer(abs)) return line;
-            return `/api/stream-proxy?url=${encodeURIComponent(abs)}${extraParams}`;
+            return `/api/stream-proxy?url=${encodeURIComponent(abs)}${forwardExtraParamsForUrl(abs)}`;
           } catch {
             return line;
           }
@@ -1443,6 +1369,10 @@ app.all("/api/stream-proxy", async (req, res) => {
 
     if (isPlaylist && upstreamRes.ok) {
       const playlistText = await upstreamRes.text();
+      if (!playlistText.trimStart().startsWith("#EXTM3U") && !playlistText.trimStart().startsWith("#EXT-X-")) {
+        markIptvStreamDead(targetRaw);
+        return res.status(502).send("Invalid HLS playlist");
+      }
       const basePlaylistUrl = upstreamRes.url || currentUrl;
       res.setHeader("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
       res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
@@ -1509,7 +1439,48 @@ app.all("/api/stream-proxy", async (req, res) => {
     const buf = Buffer.from(await upstreamRes.arrayBuffer());
     return res.send(buf);
   } catch {
+    if (targetRaw.toLowerCase().includes(".m3u")) {
+      markIptvStreamDead(targetRaw);
+    }
     return res.status(504).send("Stream proxy timeout");
+  }
+});
+
+// Image Proxy for mobile networks where sports CDNs/logos may be ISP-blocked or hotlink-protected
+app.get("/api/image-proxy", async (req, res) => {
+  const targetRaw = ((req.query.url as string) || "").trim();
+  if (!isSafeExternalHttpUrlServer(targetRaw)) {
+    return res.status(400).send("Invalid image URL");
+  }
+  try {
+    const parsed = new URL(targetRaw);
+    const imgRes = await fetchWithTimeout(
+      targetRaw,
+      {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+          Accept: "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+          Referer: `${parsed.origin}/`,
+        },
+        redirect: "follow",
+      },
+      5500
+    );
+    const ct = (imgRes.headers.get("content-type") || "").toLowerCase();
+    if (!imgRes.ok || (!ct.startsWith("image/") && !ct.includes("octet-stream"))) {
+      imgRes.body?.cancel().catch(() => {});
+      return res.status(502).send("Image unavailable");
+    }
+    const buf = Buffer.from(await imgRes.arrayBuffer());
+    if (buf.length < 32) {
+      return res.status(502).send("Empty image");
+    }
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Content-Type", ct.startsWith("image/") ? ct : "image/png");
+    res.setHeader("Cache-Control", "public, max-age=86400, s-maxage=86400");
+    return res.status(200).send(buf);
+  } catch {
+    return res.status(504).send("Image proxy timeout");
   }
 });
 
@@ -1530,6 +1501,13 @@ app.get(["/api/clean-stream", "/api/sports-embed"], async (req, res) => {
     }
 
     const targetUrl = new URL(embedUrl);
+    if (targetUrl.pathname.endsWith("/sb.html")) {
+      res.removeHeader("X-Frame-Options");
+      res.removeHeader("Content-Security-Policy");
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      return res.send("<!doctype html><title>ok</title>");
+    }
+
     const hostLower = targetUrl.hostname.toLowerCase();
     const isDamitvOrOndemand = hostLower.includes("damitv.st") || hostLower.includes("ondemand.st");
     const ua = sanitizeSportsUaServer(req.headers["user-agent"] as string);
@@ -1594,10 +1572,26 @@ app.get(["/api/clean-stream", "/api/sports-embed"], async (req, res) => {
     html = html.replace(/showSandboxWarningOverlay\(\)\s*\{/g, "showSandboxWarningOverlay(){return;");
     html = html.replace(/#be\(\)\s*\{const e=document\.createElement\("div"\);e\.id="sbxwo"/g, "#be(){return;const e=document.createElement(\"div\");e.id=\"sbxwo\"");
 
+    if (isDamitvOrOndemand) {
+      // Neutralize upstream domain-lock/anti-devtools head script while preserving window._dtkQ for /papi/extract-url
+      html = html.replace(/<script\b[^>]*>([\s\S]*?)<\/script>/gi, (full, body) => {
+        if (
+          body &&
+          body.length > 8000 &&
+          body.length < 35000 &&
+          body.includes("0xfa0") &&
+          body.includes("0x7b")
+        ) {
+          return `<script>window._dtkQ=function(){try{var e=document.querySelector('meta[name="dtk"]'),c=e&&e.getAttribute("content");return c&&c.indexOf("<")<0?"?dtk="+encodeURIComponent(c):"";}catch(x){return "";}};</script>`;
+        }
+        return full;
+      });
+    }
+
     const isTaifood = hostLower.includes("taifood-blog.asia") || hostLower.includes("ppv.st");
     if (isDamitvOrOndemand || isTaifood || hostLower.includes("shoewiki.click") || hostLower.includes("ehgembxe.cfd")) {
       html = html.replace(
-        /(<(?:script|link)\b[^>]*?\b(?:src|href)=["'])(\/(?!\/|api\/|js\/bundle|js\/wasm\/|js\/xk7m9p2|js\/adgeo|js\/hls\.min\.js|js\/p2pml\.min\.js)[^"']+)(["'])/gi,
+        /(<(?:script|link)\b[^>]*?\b(?:src|href)=["'])(\/(?!\/|api\/)[^"']+)(["'])/gi,
         (_m, p1, relPath, p3) =>
           `${p1}/api/stream-proxy?url=${encodeURIComponent(targetUrl.origin + relPath)}&ref=${encodeURIComponent(referer)}${p3}`
       );
@@ -1615,9 +1609,9 @@ app.get(["/api/clean-stream", "/api/sports-embed"], async (req, res) => {
     const virtualEmbedPath = targetUrl.pathname + targetUrl.search + targetUrl.hash;
     const streamProxyShield = `
 ${isDamitvOrOndemand || isTaifood || hostLower.includes("shoewiki.click") || hostLower.includes("ehgembxe.cfd") ? "" : `<base href="${targetUrl.origin}/">`}
-<meta name="referrer" content="no-referrer-when-downgrade">
+<meta name="referrer" content="no-referrer">
 <style>
-  #sbxwo, #sberr, [id*="sbx"], .sandbox-warning {
+  #sbxwo, #sberr, #sbWall, #abWall, #adContainer, #pgx7q, [id*="sbx"], .sandbox-warning, .ab-wall {
     display: none !important;
     opacity: 0 !important;
     pointer-events: none !important;
@@ -1633,9 +1627,35 @@ ${isDamitvOrOndemand || isTaifood || hostLower.includes("shoewiki.click") || hos
       window.history.replaceState(null, '', ${JSON.stringify(virtualEmbedPath)});
     } catch(e) {}
 
+    // Neutralize domain-lock scripts that try document.write(''), document.close(), or window.stop()
+    try {
+      var origDocWrite = document.write ? document.write.bind(document) : null;
+      document.open = function() {
+        return document;
+      };
+      document.write = function(markup) {
+        var str = String(markup || '');
+        if (str.indexOf('<script') === -1) return;
+        if (origDocWrite) return origDocWrite.apply(document, arguments);
+      };
+      document.writeln = document.write;
+      document.close = function() {};
+      window.stop = function() {};
+    } catch(e) {}
+
+    try {
+      window.open = function() { return null; };
+      window.__nopop = true;
+      window.__popDone = true;
+      window.__popFired = true;
+      window.__sbBlocked = false;
+      window.aclib = { runPop: function() {}, runAutoTag: function() {}, runBanner: function() {} };
+    } catch(e) {}
+
     var UPSTREAM_ORIGIN = ${JSON.stringify(targetUrl.origin)};
     var UPSTREAM_REF = ${JSON.stringify(referer)};
     var PROXY_HOSTS = ${proxyHookHosts};
+    var AD_SCRIPT_RE = /(scatteramarth|wpnxiswpuyrfn|adcash|aclib|popads|popcash|propellerads|adsterra|doubleclick)/i;
 
     function shouldProxyUrl(raw) {
       if (!raw || typeof raw !== 'string') return false;
@@ -1694,6 +1714,54 @@ ${isDamitvOrOndemand || isTaifood || hostLower.includes("shoewiki.click") || hos
     }
 
     try {
+      var scriptDesc = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, 'src');
+      if (scriptDesc && scriptDesc.set) {
+        Object.defineProperty(HTMLScriptElement.prototype, 'src', {
+          configurable: true,
+          enumerable: true,
+          get: scriptDesc.get,
+          set: function(val) {
+            if (typeof val === 'string' && AD_SCRIPT_RE.test(val)) {
+              var self = this;
+              setTimeout(function() {
+                try { if (typeof self.onload === 'function') self.onload(new Event('load')); } catch(e) {}
+              }, 10);
+              return val;
+            }
+            var nextVal = val;
+            if (typeof val === 'string' && shouldProxyUrl(val)) {
+              nextVal = toStreamProxy(val);
+            }
+            return scriptDesc.set.call(this, nextVal);
+          }
+        });
+      }
+    } catch(e) {}
+
+    try {
+      var origSetAttr = Element.prototype.setAttribute;
+      Element.prototype.setAttribute = function(name, value) {
+        if (this && String(name).toLowerCase() === 'src' && typeof value === 'string') {
+          if (this.tagName === 'SCRIPT') {
+            if (AD_SCRIPT_RE.test(value)) {
+              var self = this;
+              setTimeout(function() {
+                try { if (typeof self.onload === 'function') self.onload(new Event('load')); } catch(e) {}
+              }, 10);
+              return;
+            }
+            if (shouldProxyUrl(value)) {
+              value = toStreamProxy(value);
+            }
+          } else if (this.tagName === 'IFRAME' && shouldProxyUrl(value)) {
+            value = toCleanFrame(value);
+          }
+        }
+        return origSetAttr.call(this, name, value);
+      };
+    } catch(e) {}
+
+    try {
       var iframeDesc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src');
       if (iframeDesc && iframeDesc.set) {
         Object.defineProperty(HTMLIFrameElement.prototype, 'src', {
@@ -1715,23 +1783,59 @@ ${isDamitvOrOndemand || isTaifood || hostLower.includes("shoewiki.click") || hos
     function notifySportsFail(reason) {
       if (reportedSportsErr) return;
       reportedSportsErr = true;
+      var payload = { type: 'MOOFLIX_SPORTS_ERROR', reason: reason || 'stream_error' };
       try {
-        window.parent.postMessage({ type: 'MOOFLIX_SPORTS_ERROR', reason: reason || 'stream_error' }, '*');
+        window.parent.postMessage(payload, '*');
+      } catch(e) {}
+      try {
+        if (window.top && window.top !== window.parent) {
+          window.top.postMessage(payload, '*');
+        }
       } catch(e) {}
     }
 
     window.addEventListener('DOMContentLoaded', function() {
+      var didAutoStart = false;
+      var tryAutoStart = function() {
+        var vid = document.querySelector('video');
+        var overlay = document.getElementById('bigPlayOverlay');
+        if (overlay && !overlay.classList.contains('hidden')) {
+          try {
+            if (vid && !vid.muted) vid.muted = true;
+            overlay.click();
+          } catch(e) {}
+        }
+        if (vid && vid.readyState >= 2 && vid.paused && !didAutoStart) {
+          didAutoStart = true;
+          try {
+            vid.muted = true;
+            var p = vid.play();
+            if (p && p.catch) p.catch(function(){});
+          } catch(e) {}
+        }
+      };
+      document.addEventListener('canplay', function() { tryAutoStart(); }, true);
+      setTimeout(tryAutoStart, 1400);
+      setTimeout(tryAutoStart, 4000);
+      setTimeout(tryAutoStart, 7000);
+
       var checkStreamHealth = function() {
-        var text = (document.body && document.body.innerText ? document.body.innerText : '').toLowerCase();
+        var errBox = document.getElementById('error');
+        var errVisible = errBox && window.getComputedStyle(errBox).display !== 'none';
         var vid = document.querySelector('video');
         var hasPlayingVideo = Boolean(vid && vid.readyState >= 2 && !vid.error);
-        if (!hasPlayingVideo && /(stream unavailable|stream backend unavailable|access denied|not found|channel offline|stream offline|no stream|404 error|media could not be loaded)/.test(text)) {
+        if (!hasPlayingVideo && errVisible) {
+          notifySportsFail('player_error_visible');
+          return;
+        }
+        var text = (document.body && document.body.innerText ? document.body.innerText : '').toLowerCase();
+        if (!hasPlayingVideo && /(stream backend unavailable|access denied|channel offline|stream offline|no stream available|404 error|media could not be loaded)/.test(text)) {
           notifySportsFail('offline_or_not_found');
         }
       };
       var obs = new MutationObserver(checkStreamHealth);
-      if (document.body) obs.observe(document.body, { childList: true, subtree: true });
-      setTimeout(checkStreamHealth, 3500);
+      if (document.body) obs.observe(document.body, { childList: true, subtree: true, attributes: true });
+      setTimeout(checkStreamHealth, 5000);
     });
   })();
 </script>

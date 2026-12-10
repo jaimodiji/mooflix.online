@@ -51,6 +51,8 @@ export default defineConfig(({ mode }) => {
             ],
           },
           workbox: {
+            mode: 'development',
+            sourcemap: false,
             cleanupOutdatedCaches: true,
             skipWaiting: false,
             clientsClaim: false,
@@ -159,6 +161,7 @@ export default defineConfig(({ mode }) => {
             manualChunks: {
               'vendor-react': ['react', 'react-dom', 'react-router-dom'],
               'vendor-icons': ['lucide-react'],
+              'vendor-hls': ['hls.js'],
             }
           }
         },

@@ -28,8 +28,8 @@ type ServerKey = '1' | '3' | '4';
 
 const SERVERS: { id: ServerKey; name: string; tag: string }[] = [
   { id: '1', name: 'Server 1', tag: 'MooFlix Custom • Ad-Free HD' },
-  { id: '3', name: 'Server 2', tag: 'Play4U • Dual Audio' },
-  { id: '4', name: 'Server 3', tag: 'Nxsha • Fast HD Mirror' },
+  { id: '3', name: 'Server 2', tag: 'Dual Audio HD • Fast Mirror' },
+  { id: '4', name: 'Server 3', tag: 'Fast HD • Global Mirror' },
 ];
 
 function extractInitialTmdb(item: ContentItem): string {
