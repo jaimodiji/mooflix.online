@@ -374,8 +374,11 @@ export async function handleIptvChannelsRequest(url: URL): Promise<Response> {
           const params = new URLSearchParams({ url: s.url });
           if (s.referrer) params.set("ref", s.referrer);
           if (s.userAgent) params.set("ua", s.userAgent);
+          const canDirectHttps =
+            s.url.startsWith("https://") && !s.referrer && !s.userAgent;
           return {
             proxyUrl: `/api/stream-proxy?${params.toString()}`,
+            directUrl: canDirectHttps ? s.url : null,
             quality: s.quality,
           };
         }),

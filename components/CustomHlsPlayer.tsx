@@ -727,14 +727,14 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
     const hasUntriedBackup = () => getUntriedSourceIndices(activeSourceIndex).length > 0;
 
-    const probeCandidateQuick = async (candidateIdx: number): Promise<boolean> => {
+    const probeCandidateQuick = async (candidateIdx: number): Promise<'ok' | 'timeout' | 'dead'> => {
       const candidate = streamSources[candidateIdx];
-      if (!candidate?.url) return false;
+      if (!candidate?.url) return 'dead';
       const isProxyOrSameOrigin =
         candidate.url.startsWith('/api/') || candidate.url.startsWith('/');
       const ctrl = new AbortController();
       probeControllers.add(ctrl);
-      const timer = window.setTimeout(() => ctrl.abort(), 1800);
+      const timer = window.setTimeout(() => ctrl.abort(), 3600);
       try {
         const isMp4 = inferStreamType(candidate) === 'mp4';
         const res = await fetch(candidate.url, {
@@ -743,11 +743,11 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           signal: ctrl.signal,
         });
         res.body?.cancel().catch(() => {});
-        return res.ok || res.status === 206;
+        return res.ok || res.status === 206 ? 'ok' : 'dead';
       } catch (err: any) {
-        if (err?.name === 'AbortError') return false;
+        if (err?.name === 'AbortError') return 'timeout';
         // External cross-origin MP4/HLS without ACAO can still play inside <video>
-        return !isProxyOrSameOrigin;
+        return isProxyOrSameOrigin ? 'dead' : 'ok';
       } finally {
         window.clearTimeout(timer);
         probeControllers.delete(ctrl);
@@ -969,12 +969,14 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
             let foundHealthy = -1;
             for (const candidateIdx of untried.slice(0, 3)) {
               if (!mounted) return;
-              const ok = await probeCandidateQuick(candidateIdx);
-              if (ok) {
+              const status = await probeCandidateQuick(candidateIdx);
+              if (status === 'ok') {
                 foundHealthy = candidateIdx;
                 break;
               }
-              failedSourceIndicesRef.current.add(candidateIdx);
+              if (status === 'dead') {
+                failedSourceIndicesRef.current.add(candidateIdx);
+              }
             }
             if (!mounted) return;
             if (foundHealthy !== -1) {
@@ -1002,16 +1004,16 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       onStreamUnavailable?.(fallbackMsg);
     };
 
-    // Fast startup guard: switch quickly when backup startup streams exist instead of hanging on buffering
+    // Fast startup guard: switch quickly when backup startup streams exist; give single-feed Live HD streams room to buffer first segment
     const canStartupSwitch = !userManualStreamPickRef.current && hasUntriedBackup();
     const startupTimeoutMs =
       isLiveStream && hasPreResolvedSources
         ? canStartupSwitch
-          ? 7000
-          : 10000
+          ? 9500
+          : 22000
         : canStartupSwitch
-          ? 7500
-          : 15000;
+          ? 8500
+          : 18000;
     watchdogTimer = window.setTimeout(() => {
       if (!mounted || settledReady || hadPlaybackThisSessionRef.current) return;
       if (videoEl.readyState >= 2 || videoEl.currentTime > 0.5) {
@@ -1048,6 +1050,10 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     stallInterval = window.setInterval(() => {
       if (!mounted || !settledReady || didTriggerFailover) return;
       if (Date.now() - attachedAtRef.current < 3500) return;
+
+      if (videoEl.currentTime <= 0.2 && videoEl.buffered.length === 0) {
+        return;
+      }
 
       if (videoEl.paused || videoEl.ended || isScrubbingRef.current) {
         stallStartMs = 0;
@@ -1264,8 +1270,8 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         highBufferWatchdogPeriod: 2,
         nudgeOffset: 0.25,
         nudgeMaxRetry: 10,
-        liveSyncDurationCount: 3,
-        liveMaxLatencyDurationCount: 9,
+        liveSyncDurationCount: 2,
+        liveMaxLatencyDurationCount: 8,
         startLevel: isSlowConn ? 0 : -1,
         capLevelToPlayerSize: true,
         abrEwmaDefaultEstimate: estimatedBps,
@@ -1275,14 +1281,14 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         abrEwmaSlowVoD: 7,
         abrBandWidthFactor: 0.78,
         abrBandWidthUpFactor: 0.6,
-        manifestLoadingTimeOut: isLiveStream ? 7000 : fastFailMode ? 6500 : 12000,
-        manifestLoadingMaxRetry: isLiveStream ? 1 : fastFailMode ? 1 : 4,
+        manifestLoadingTimeOut: isLiveStream ? (fastFailMode ? 6500 : 12000) : fastFailMode ? 6500 : 12000,
+        manifestLoadingMaxRetry: isLiveStream ? (fastFailMode ? 1 : 3) : fastFailMode ? 1 : 4,
         manifestLoadingRetryDelay: 450,
-        levelLoadingTimeOut: isLiveStream ? 7000 : fastFailMode ? 7000 : 12000,
-        levelLoadingMaxRetry: isLiveStream ? 1 : fastFailMode ? 1 : 4,
+        levelLoadingTimeOut: isLiveStream ? (fastFailMode ? 6500 : 12000) : fastFailMode ? 7000 : 12000,
+        levelLoadingMaxRetry: isLiveStream ? (fastFailMode ? 1 : 3) : fastFailMode ? 1 : 4,
         levelLoadingRetryDelay: 450,
-        fragLoadingTimeOut: isLiveStream ? 7500 : 14000,
-        fragLoadingMaxRetry: isLiveStream ? 3 : 6,
+        fragLoadingTimeOut: isLiveStream ? (fastFailMode ? 11000 : 20000) : 16000,
+        fragLoadingMaxRetry: isLiveStream ? (fastFailMode ? 3 : 5) : 6,
         fragLoadingRetryDelay: 450,
       });
       hlsRef.current = hls;
@@ -1339,7 +1345,21 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         setQualityLevels([{ index: -1, label: 'Auto', height: 0 }, ...parsedLevels]);
         setAutoActiveHeight(null);
         syncAudioAndSubs();
+        attemptAutoplay();
+      });
+
+      const onHlsFrameReady = () => {
+        if (!mounted) return;
         markReady();
+      };
+      hls.on(Hls.Events.FRAG_BUFFERED, onHlsFrameReady);
+      videoEl.addEventListener('loadeddata', onHlsFrameReady);
+      videoEl.addEventListener('canplay', onHlsFrameReady);
+      videoEl.addEventListener('playing', onHlsFrameReady);
+      cleanupMediaListeners.push(() => {
+        videoEl.removeEventListener('loadeddata', onHlsFrameReady);
+        videoEl.removeEventListener('canplay', onHlsFrameReady);
+        videoEl.removeEventListener('playing', onHlsFrameReady);
       });
 
       hls.on(Hls.Events.LEVEL_SWITCHED, (_event, levelData) => {
@@ -1416,14 +1436,14 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           return;
         }
 
-        const maxNetRetries = stayStickyMidContent ? 8 : canBackup ? 2 : isLiveStream ? 2 : 6;
+        const maxNetRetries = stayStickyMidContent ? 8 : canBackup ? 2 : isLiveStream ? 4 : 6;
         if (errData.type === Hls.ErrorTypes.NETWORK_ERROR && fatalNetRetriesRef.current < maxNetRetries && !isExpiredOrDenied) {
           fatalNetRetriesRef.current += 1;
           hls.startLoad(videoEl.currentTime > 1 ? videoEl.currentTime : -1);
           return;
         }
 
-        const maxMediaRecoveries = stayStickyMidContent ? 5 : canBackup ? 2 : isLiveStream ? 2 : 4;
+        const maxMediaRecoveries = stayStickyMidContent ? 5 : canBackup ? 2 : isLiveStream ? 4 : 4;
         if (errData.type === Hls.ErrorTypes.MEDIA_ERROR && fatalMediaRecoveriesRef.current < maxMediaRecoveries) {
           fatalMediaRecoveriesRef.current += 1;
           hls.recoverMediaError();

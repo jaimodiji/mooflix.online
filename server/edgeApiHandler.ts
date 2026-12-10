@@ -595,6 +595,9 @@ async function handleStreamProxy(req: Request, url: URL): Promise<Response> {
     let currentHeaders: Record<string, string> = { ...headers };
     let upstreamRes: Response | null = null;
 
+    const isMediaSegReq = /\.(ts|m4s|mp4|m4a|aac|key)(\?|$)/i.test(targetUrl.pathname);
+    const hopTimeoutMs = isMediaSegReq ? 12000 : 8500;
+
     for (let hop = 0; hop < 5; hop++) {
       if (!isSafeExternalHttpUrl(currentUrl)) {
         return new Response("Blocked unsafe URL", { status: 403, headers: CORS_HEADERS });
@@ -607,7 +610,7 @@ async function handleStreamProxy(req: Request, url: URL): Promise<Response> {
           body: currentMethod !== "GET" && currentMethod !== "HEAD" ? reqBody : undefined,
           redirect: "manual",
         },
-        5800
+        hopTimeoutMs
       );
       if (hopRes.status >= 300 && hopRes.status < 400) {
         const location = hopRes.headers.get("location");
@@ -721,7 +724,7 @@ async function handleStreamProxy(req: Request, url: URL): Promise<Response> {
     };
 
     if (isPlaylist && upstreamRes.ok) {
-      const playlistText = await upstreamRes.text();
+      const playlistText = (await upstreamRes.text()).replace(/^\uFEFF/, "");
       if (!playlistText.trimStart().startsWith("#EXTM3U") && !playlistText.trimStart().startsWith("#EXT-X-")) {
         markIptvStreamDead(targetRaw);
         return new Response("Invalid HLS playlist", { status: 502, headers: CORS_HEADERS });
@@ -737,17 +740,20 @@ async function handleStreamProxy(req: Request, url: URL): Promise<Response> {
       });
     }
 
+    const isSportsProxyOrigin =
+      isUpstreamSportsHost(finalTargetUrl.hostname) ||
+      finalPathLower.includes("/live-hls/proxy");
     const maybeCloakedSegment =
       upstreamRes.ok &&
       (contentType.startsWith("image/") ||
         finalPathLower.includes("/live-hls/proxy") ||
-        finalPathLower.endsWith(".ts"));
+        (finalPathLower.endsWith(".ts") && isSportsProxyOrigin));
 
     if (maybeCloakedSegment) {
       const rawBytes = new Uint8Array(await upstreamRes.arrayBuffer());
-      const headText = new TextDecoder().decode(rawBytes.subarray(0, 16)).trimStart();
+      const headText = new TextDecoder().decode(rawBytes.subarray(0, 16)).replace(/^\uFEFF/, "").trimStart();
       if (headText.startsWith("#EXTM3U")) {
-        const fullText = new TextDecoder().decode(rawBytes);
+        const fullText = new TextDecoder().decode(rawBytes).replace(/^\uFEFF/, "");
         const basePlaylistUrl = upstreamRes.url || currentUrl;
         return new Response(rewritePlaylistBody(fullText, basePlaylistUrl), {
           status: upstreamRes.status,
@@ -771,7 +777,7 @@ async function handleStreamProxy(req: Request, url: URL): Promise<Response> {
     }
 
     if (upstreamRes.ok && contentType.includes("text/plain") && !finalPathLower.endsWith(".ts")) {
-      const txt = await upstreamRes.text();
+      const txt = (await upstreamRes.text()).replace(/^\uFEFF/, "");
       if (txt.trimStart().startsWith("#EXTM3U")) {
         const basePlaylistUrl = upstreamRes.url || currentUrl;
         return new Response(rewritePlaylistBody(txt, basePlaylistUrl), {
@@ -793,14 +799,22 @@ async function handleStreamProxy(req: Request, url: URL): Promise<Response> {
       });
     }
 
-    const isStaticAsset = /\.(js|css|woff2?|png|jpg|svg)(\?|$)/i.test(targetUrl.pathname);
+    const isStaticAsset = /\.(js|css|woff2?|png|jpg|svg)(\?|$)/i.test(finalTargetUrl.pathname);
+    const outContentType =
+      finalPathLower.endsWith(".ts") && (!contentType || contentType === "application/octet-stream")
+        ? "video/mp2t"
+        : upstreamRes.headers.get("content-type") || "application/octet-stream";
     const resHeaders: Record<string, string> = {
-      "Content-Type": upstreamRes.headers.get("content-type") || "application/octet-stream",
+      "Content-Type": outContentType,
       "Cache-Control": isStaticAsset ? "public, max-age=3600" : "no-cache",
       ...CORS_HEADERS,
     };
     const contentLen = upstreamRes.headers.get("content-length");
     if (contentLen) resHeaders["Content-Length"] = contentLen;
+    const acceptRanges = upstreamRes.headers.get("accept-ranges");
+    if (acceptRanges) resHeaders["Accept-Ranges"] = acceptRanges;
+    const contentRange = upstreamRes.headers.get("content-range");
+    if (contentRange) resHeaders["Content-Range"] = contentRange;
     return new Response(upstreamRes.body, {
       status: upstreamRes.status,
       headers: resHeaders,

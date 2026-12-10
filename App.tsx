@@ -12,6 +12,7 @@ import type { StaticPageType } from './components/StaticPagesModal';
 
 import FloatingTelegramButton from './components/FloatingTelegramButton';
 import TelegramJoinModal from './components/TelegramJoinModal';
+import AdFreeSmartlinkModal from './components/AdFreeSmartlinkModal';
 import { MovieRowSkeleton, MovieGridSkeleton, HeroSkeleton, DetailsModalSkeleton } from './components/Skeletons';
 import ErrorBoundary from './components/ErrorBoundary';
 import MovieDetailsModal from './components/MovieDetailsModal';
@@ -1846,6 +1847,9 @@ const App: React.FC = () => {
 
           {/* Compact Corner Telegram Community Card */}
           {!activePlayerConfig && !isSportsPlayerActive && <TelegramJoinModal />}
+
+          {/* Website Sponsor Ad / 5-Hour Pass Popup */}
+          <AdFreeSmartlinkModal isPlayerActive={Boolean(activePlayerConfig || isSportsPlayerActive)} />
 
 
           {/* Error Banner */}

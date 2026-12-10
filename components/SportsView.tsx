@@ -51,6 +51,7 @@ type TabType = 'live' | 'upcoming' | 'channels' | 'livetv';
 
 interface IptvStreamEntry {
   proxyUrl: string;
+  directUrl?: string | null;
   quality?: string | null;
 }
 
@@ -407,6 +408,31 @@ export const SportsView: React.FC<SportsViewProps> = ({
     const primaryCat = ch.categories?.[0]
       ? ch.categories[0].charAt(0).toUpperCase() + ch.categories[0].slice(1)
       : 'Live TV';
+    const expandedStreams = streams.flatMap((s, idx) => {
+      const items = [
+        {
+          id: `${matchId}-s${idx + 1}`,
+          streamNo: idx + 1,
+          language: ch.country && ch.country !== 'INT' ? ch.country : 'Live',
+          hd: Boolean(s.quality && (s.quality.includes('1080') || s.quality.includes('720') || s.quality.includes('4K'))),
+          embedUrl: s.proxyUrl,
+          source: `Server ${idx + 1}`,
+          serverName: `Feed ${idx + 1}`,
+        },
+      ];
+      if (s.directUrl && s.directUrl.startsWith('https://')) {
+        items.push({
+          id: `${matchId}-s${idx + 1}-direct`,
+          streamNo: idx + 1,
+          language: ch.country && ch.country !== 'INT' ? ch.country : 'Live',
+          hd: Boolean(s.quality && (s.quality.includes('1080') || s.quality.includes('720') || s.quality.includes('4K'))),
+          embedUrl: s.directUrl,
+          source: `Server ${idx + 1}`,
+          serverName: `Direct Feed ${idx + 1}`,
+        });
+      }
+      return items;
+    });
     const fakeMatch: APIMatch = {
       id: matchId,
       title: ch.name,
@@ -414,19 +440,11 @@ export const SportsView: React.FC<SportsViewProps> = ({
       date: Date.now(),
       poster: ch.logo || undefined,
       popular: true,
-      sources: streams.map((_, idx) => ({ source: `Server ${idx + 1}`, id: `${matchId}-${idx + 1}` })),
+      sources: expandedStreams.map((_, idx) => ({ source: `Server ${idx + 1}`, id: `${matchId}-${idx + 1}` })),
       league: ch.network || (ch.country && ch.country !== 'INT' ? `Live TV • ${ch.country}` : 'Live TV'),
       venue: primaryCat,
       rawOnDemandStream: { id: matchId, always_live: true, status: 'live' } as any,
-      _streamSources: streams.map((s, idx) => ({
-        id: `${matchId}-s${idx + 1}`,
-        streamNo: idx + 1,
-        language: ch.country && ch.country !== 'INT' ? ch.country : 'Live',
-        hd: Boolean(s.quality && (s.quality.includes('1080') || s.quality.includes('720') || s.quality.includes('4K'))),
-        embedUrl: s.proxyUrl,
-        source: `Server ${idx + 1}`,
-        serverName: `Server ${idx + 1}`,
-      })),
+      _streamSources: expandedStreams,
     };
     handleOpenStream(fakeMatch);
   };

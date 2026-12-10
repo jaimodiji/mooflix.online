@@ -1242,6 +1242,9 @@ app.all("/api/stream-proxy", async (req, res) => {
     let currentHeaders: Record<string, string> = { ...headers };
     let upstreamRes: globalThis.Response | null = null;
 
+    const isMediaSegReq = /\.(ts|m4s|mp4|m4a|aac|key)(\?|$)/i.test(targetUrl.pathname);
+    const hopTimeoutMs = isMediaSegReq ? 12000 : 8500;
+
     for (let hop = 0; hop < 5; hop++) {
       if (!isSafeExternalHttpUrlServer(currentUrl)) {
         return res.status(403).send("Blocked unsafe URL");
@@ -1254,7 +1257,7 @@ app.all("/api/stream-proxy", async (req, res) => {
           body: currentMethod !== "GET" && currentMethod !== "HEAD" ? reqBody : undefined,
           redirect: "manual",
         },
-        5800
+        hopTimeoutMs
       );
       if (hopRes.status >= 300 && hopRes.status < 400) {
         const location = hopRes.headers.get("location");
@@ -1368,7 +1371,7 @@ app.all("/api/stream-proxy", async (req, res) => {
     };
 
     if (isPlaylist && upstreamRes.ok) {
-      const playlistText = await upstreamRes.text();
+      const playlistText = (await upstreamRes.text()).replace(/^\uFEFF/, "");
       if (!playlistText.trimStart().startsWith("#EXTM3U") && !playlistText.trimStart().startsWith("#EXT-X-")) {
         markIptvStreamDead(targetRaw);
         return res.status(502).send("Invalid HLS playlist");
@@ -1379,20 +1382,25 @@ app.all("/api/stream-proxy", async (req, res) => {
       return res.status(upstreamRes.status).send(rewritePlaylistBody(playlistText, basePlaylistUrl));
     }
 
-    // Check if upstream disguised an MPEG-TS segment (e.g. image/webp RIFF header on daarmee/damitv) or an #EXTM3U manifest
+    // Only buffer/decloak when disguised as image/* or from cloaked sports proxy origins;
+    // regular IPTV .ts segments (e.g. 1080p streams) must pipe directly for zero-buffer TTFB.
+    const isSportsProxyOrigin =
+      isUpstreamSportsHost(finalTargetUrl.hostname) ||
+      finalPathLower.includes("/live-hls/proxy");
     const maybeCloakedSegment =
       upstreamRes.ok &&
       (contentType.startsWith("image/") ||
         finalPathLower.includes("/live-hls/proxy") ||
-        finalPathLower.endsWith(".ts"));
+        (finalPathLower.endsWith(".ts") && isSportsProxyOrigin));
 
     if (maybeCloakedSegment) {
       const rawBuf = Buffer.from(await upstreamRes.arrayBuffer());
-      if (rawBuf.slice(0, 16).toString("utf8").trimStart().startsWith("#EXTM3U")) {
+      const headSlice = rawBuf.slice(0, 16).toString("utf8").replace(/^\uFEFF/, "").trimStart();
+      if (headSlice.startsWith("#EXTM3U")) {
         const basePlaylistUrl = upstreamRes.url || currentUrl;
         res.setHeader("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
         res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-        return res.status(upstreamRes.status).send(rewritePlaylistBody(rawBuf.toString("utf8"), basePlaylistUrl));
+        return res.status(upstreamRes.status).send(rewritePlaylistBody(rawBuf.toString("utf8").replace(/^\uFEFF/, ""), basePlaylistUrl));
       }
       const decloaked = decloakMpegTsBuffer(rawBuf);
       res.setHeader("Content-Type", decloaked.isTs ? "video/mp2t" : (upstreamRes.headers.get("content-type") || "application/octet-stream"));
@@ -1403,7 +1411,7 @@ app.all("/api/stream-proxy", async (req, res) => {
 
     // Handle playlists served as text/plain without .m3u8 extension
     if (upstreamRes.ok && contentType.includes("text/plain") && !finalPathLower.endsWith(".ts")) {
-      const txt = await upstreamRes.text();
+      const txt = (await upstreamRes.text()).replace(/^\uFEFF/, "");
       if (txt.trimStart().startsWith("#EXTM3U")) {
         const basePlaylistUrl = upstreamRes.url || currentUrl;
         res.setHeader("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
@@ -1415,11 +1423,19 @@ app.all("/api/stream-proxy", async (req, res) => {
       return res.status(upstreamRes.status).send(txt);
     }
 
-    const isStaticAsset = /\.(js|css|woff2?|png|jpg|svg)(\?|$)/i.test(targetUrl.pathname);
-    res.setHeader("Content-Type", upstreamRes.headers.get("content-type") || "application/octet-stream");
+    const isStaticAsset = /\.(js|css|woff2?|png|jpg|svg)(\?|$)/i.test(finalTargetUrl.pathname);
+    const outContentType =
+      finalPathLower.endsWith(".ts") && (!contentType || contentType === "application/octet-stream")
+        ? "video/mp2t"
+        : upstreamRes.headers.get("content-type") || "application/octet-stream";
+    res.setHeader("Content-Type", outContentType);
     res.setHeader("Cache-Control", isStaticAsset ? "public, max-age=3600" : "no-cache");
     const contentLen = upstreamRes.headers.get("content-length");
     if (contentLen) res.setHeader("Content-Length", contentLen);
+    const acceptRanges = upstreamRes.headers.get("accept-ranges");
+    if (acceptRanges) res.setHeader("Accept-Ranges", acceptRanges);
+    const contentRange = upstreamRes.headers.get("content-range");
+    if (contentRange) res.setHeader("Content-Range", contentRange);
     res.status(upstreamRes.status);
 
     if (upstreamRes.body && typeof Readable.fromWeb === "function") {
