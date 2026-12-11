@@ -80,22 +80,6 @@ export const shouldAutoShowAdFreePopup = (): boolean => {
   if (isDirectPlayerRoute()) return false;
   if (!getSafeSmartlinkUrl()) return false;
   if (isAdFreeActive()) return false;
-
-  try {
-    if (sessionStorage.getItem(POPUP_SESSION_KEY) === 'true') {
-      return false;
-    }
-    const dismissedRaw = localStorage.getItem(POPUP_DISMISSED_AT_KEY);
-    if (dismissedRaw) {
-      const dismissedAt = Number(dismissedRaw);
-      if (Number.isFinite(dismissedAt) && Date.now() - dismissedAt < DISMISS_SNOOZE_MS) {
-        return false;
-      }
-    }
-  } catch {
-    return true;
-  }
-
   return true;
 };
 
