@@ -263,6 +263,67 @@ function parseThumbnailsVtt(vttText: string, vttUrl: string): ThumbnailCue[] {
   return cues;
 }
 
+interface TextSubtitleCue {
+  start: number;
+  end: number;
+  lines: string[];
+}
+
+function cleanCueLine(raw: string): string {
+  return raw
+    .replace(/\{\\[^}]*\}/g, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
+    .trim();
+}
+
+function parseWebVttCues(vttText: string): TextSubtitleCue[] {
+  const cleaned = vttText.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const blocks = cleaned.split(/\n{2,}/);
+  const cues: TextSubtitleCue[] = [];
+
+  for (const block of blocks) {
+    const rawLines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (rawLines.length === 0) continue;
+    const headerUpper = rawLines[0].toUpperCase();
+    if (
+      headerUpper.startsWith('WEBVTT') ||
+      headerUpper.startsWith('NOTE') ||
+      headerUpper.startsWith('STYLE') ||
+      headerUpper.startsWith('REGION')
+    ) {
+      continue;
+    }
+
+    const timeLineIdx = rawLines.findIndex((l) => l.includes('-->'));
+    if (timeLineIdx === -1) continue;
+
+    const timeParts = rawLines[timeLineIdx].split('-->');
+    if (timeParts.length < 2) continue;
+
+    const start = parseVttTimestamp(timeParts[0].trim());
+    const endToken = timeParts[1].trim().split(/\s+/)[0] || '';
+    const end = parseVttTimestamp(endToken);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+
+    const textLines = rawLines
+      .slice(timeLineIdx + 1)
+      .map(cleanCueLine)
+      .filter(Boolean);
+
+    if (textLines.length > 0) {
+      cues.push({ start, end, lines: textLines });
+    }
+  }
+
+  return cues;
+}
+
 type ActiveMenu = 'none' | 'quality' | 'audio' | 'subtitles' | 'streams' | 'speed' | 'server';
 
 export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
@@ -352,6 +413,12 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   const [subtitleTracks, setSubtitleTracks] = useState<SubtitleTrackOption[]>([]);
   const [selectedSubtitleId, setSelectedSubtitleId] = useState<string>('off');
   const [externalSubTracks, setExternalSubTracks] = useState<SubtitleTrackOption[]>([]);
+  const [subtitlesLoading, setSubtitlesLoading] = useState<boolean>(false);
+  const [subtitlesFetchNonce, setSubtitlesFetchNonce] = useState<number>(0);
+  const [subtitleCues, setSubtitleCues] = useState<TextSubtitleCue[]>([]);
+  const [subtitleCueLoading, setSubtitleCueLoading] = useState<boolean>(false);
+  const [hlsActiveSubtitleLines, setHlsActiveSubtitleLines] = useState<string[]>([]);
+  const subtitleCueCacheRef = useRef<Map<string, TextSubtitleCue[]>>(new Map());
 
   // TV Season & Episode Drawer
   const [isEpisodeDrawerOpen, setIsEpisodeDrawerOpen] = useState<boolean>(false);
@@ -382,6 +449,8 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   const lastSameStreamRefreshRef = useRef<number>(0);
   const abrCappedUntilRef = useRef<number>(0);
   const midRecoveryCountRef = useRef<number>(0);
+  const sameUrlReattachCountRef = useRef<number>(0);
+  const freshSourcesCacheRef = useRef<{ resolvedAt: number; sources: StreamSourceOption[] } | null>(null);
 
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const previewHlsRef = useRef<Hls | null>(null);
@@ -504,10 +573,23 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     };
   }, [isLiveStream, hasPreResolvedSources, mediaType, tmdbId, drawerSeason, isEpisodeDrawerOpen]);
 
+  // Reset selected/cached subtitles only when switching title or episode
+  useEffect(() => {
+    setExternalSubTracks([]);
+    setSubtitleCues([]);
+    setHlsActiveSubtitleLines([]);
+    setSelectedSubtitleId('off');
+  }, [isLiveStream, hasPreResolvedSources, tmdbId, mediaType, season, episode]);
+
   // Fetch external subtitles in parallel (non-blocking)
   useEffect(() => {
-    if (isLiveStream || hasPreResolvedSources || !tmdbId) return;
+    if (isLiveStream || hasPreResolvedSources || !tmdbId) {
+      setSubtitlesLoading(false);
+      return;
+    }
     const controller = new AbortController();
+    let alive = true;
+    setSubtitlesLoading(true);
     const params = new URLSearchParams({
       type: mediaType,
       tmdbId: String(tmdbId),
@@ -522,6 +604,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     fetch(`/api/custom-player/subtitles?${params.toString()}`, { signal: controller.signal })
       .then((r) => (r.ok ? r.json() : { tracks: [] }))
       .then((data) => {
+        if (!alive) return;
         if (Array.isArray(data?.tracks)) {
           setExternalSubTracks(
             data.tracks.map((t: any) => ({
@@ -534,10 +617,16 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           );
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setSubtitlesLoading(false);
+      });
 
-    return () => controller.abort();
-  }, [isLiveStream, hasPreResolvedSources, tmdbId, mediaType, season, episode]);
+    return () => {
+      alive = false;
+      controller.abort();
+    };
+  }, [isLiveStream, hasPreResolvedSources, tmdbId, imdbId, mediaType, season, episode, subtitlesFetchNonce]);
 
   // Reset per-title refs only when title/episode/source list changes
   useEffect(() => {
@@ -552,6 +641,8 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     lastSameStreamRefreshRef.current = 0;
     abrCappedUntilRef.current = 0;
     midRecoveryCountRef.current = 0;
+    sameUrlReattachCountRef.current = 0;
+    freshSourcesCacheRef.current = null;
   }, [tmdbId, mediaType, season, episode, preResolvedKey]);
 
   // Resolve stream sources list once per title/episode/retry (or apply pre-resolved sports/direct sources)
@@ -689,6 +780,63 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     };
   }, [tmdbId, mediaType, season, episode, retryCount, hasPreResolvedSources, preResolvedKey, isLiveStream]);
 
+  // Proactive silent background token refresh every 18 minutes for VOD so long movies never hit 30-min CDN expiry stalls
+  useEffect(() => {
+    if (isLiveStream || hasPreResolvedSources || !tmdbId || streamSources.length === 0) return;
+
+    let mounted = true;
+    let inFlightCtrl: AbortController | null = null;
+
+    const intervalId = window.setInterval(async () => {
+      if (!mounted || inFlightCtrl) return;
+      const lastResolved = Math.max(
+        sourcesResolvedAtRef.current || 0,
+        freshSourcesCacheRef.current?.resolvedAt || 0
+      );
+      if (Date.now() - lastResolved < 18 * 60 * 1000) return;
+
+      const ctrl = new AbortController();
+      inFlightCtrl = ctrl;
+      const timer = window.setTimeout(() => ctrl.abort(), 12000);
+      try {
+        const params = new URLSearchParams({
+          type: mediaType,
+          tmdbId: String(tmdbId),
+          r: `keepalive-${Date.now()}`,
+        });
+        if (imdbId && /^tt\d+$/i.test(imdbId)) params.set('imdbId', imdbId);
+        if (mediaType === 'tv') {
+          params.set('s', String(season));
+          params.set('e', String(episode));
+        }
+        const res = await fetch(`/api/custom-player/stream?${params.toString()}`, {
+          signal: ctrl.signal,
+        });
+        if (!res.ok || !mounted) return;
+        const data = await res.json().catch(() => ({}));
+        const list: StreamSourceOption[] = Array.isArray(data?.sources) ? data.sources : [];
+        if (data?.available && list.length > 0) {
+          freshSourcesCacheRef.current = {
+            resolvedAt: Date.now(),
+            sources: orderSourcesByPreference(list),
+          };
+        }
+      } catch {
+      } finally {
+        window.clearTimeout(timer);
+        if (inFlightCtrl === ctrl) inFlightCtrl = null;
+      }
+    }, 60 * 1000);
+
+    return () => {
+      mounted = false;
+      window.clearInterval(intervalId);
+      try {
+        inFlightCtrl?.abort();
+      } catch {}
+    };
+  }, [isLiveStream, hasPreResolvedSources, tmdbId, imdbId, mediaType, season, episode, streamSources.length]);
+
   // Attach HLS or direct MP4 player whenever the active resolved source changes
   useEffect(() => {
     const activeSource = streamSources[activeSourceIndex];
@@ -699,6 +847,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     let watchdogTimer: number | null = null;
     let stallInterval: number | null = null;
     let directRetryTimer: number | null = null;
+    let netRetryTimer: number | null = null;
     let directRetryCount = 0;
     let didTriggerFailover = false;
     let lastObservedTime = 0;
@@ -706,6 +855,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     let didNudgeStall = false;
     let warmedCandidateIdx: number | null = null;
     let warmedCandidateOk: boolean | null = null;
+    let latestFreshSources: StreamSourceOption[] | null = null;
     const probeControllers = new Set<AbortController>();
     const videoEl = videoRef.current;
     if (!videoEl) return;
@@ -713,6 +863,25 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     attachedAtRef.current = Date.now();
     fatalNetRetriesRef.current = 0;
     fatalMediaRecoveriesRef.current = 0;
+
+    const findMatchingSource = (
+      target: StreamSourceOption,
+      pool: StreamSourceOption[]
+    ): StreamSourceOption | undefined => {
+      const targetId = String(target.id || '').trim().toLowerCase();
+      const targetLabel = target.label.trim().toLowerCase();
+      return pool.find(
+        (s) =>
+          (targetId && String(s.id || '').trim().toLowerCase() === targetId) ||
+          (targetLabel && s.label.trim().toLowerCase() === targetLabel)
+      );
+    };
+
+    const mergeFreshUrls = (prev: StreamSourceOption[], freshPool: StreamSourceOption[]): StreamSourceOption[] =>
+      prev.map((item) => {
+        const hit = findMatchingSource(item, freshPool);
+        return hit?.url ? { ...item, url: hit.url } : item;
+      });
 
     const getUntriedSourceIndices = (excludeIdx: number): number[] => {
       const list: number[] = [];
@@ -728,8 +897,10 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     const hasUntriedBackup = () => getUntriedSourceIndices(activeSourceIndex).length > 0;
 
     const probeCandidateQuick = async (candidateIdx: number): Promise<'ok' | 'timeout' | 'dead'> => {
-      const candidate = streamSources[candidateIdx];
-      if (!candidate?.url) return 'dead';
+      const baseCandidate = streamSources[candidateIdx];
+      if (!baseCandidate?.url) return 'dead';
+      const freshMatch = latestFreshSources ? findMatchingSource(baseCandidate, latestFreshSources) : undefined;
+      const candidate = freshMatch?.url ? { ...baseCandidate, url: freshMatch.url } : baseCandidate;
       const isProxyOrSameOrigin =
         candidate.url.startsWith('/api/') || candidate.url.startsWith('/');
       const ctrl = new AbortController();
@@ -777,6 +948,10 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         window.clearTimeout(directRetryTimer);
         directRetryTimer = null;
       }
+      if (netRetryTimer !== null) {
+        window.clearTimeout(netRetryTimer);
+        netRetryTimer = null;
+      }
       for (const ctrl of probeControllers) {
         try {
           ctrl.abort();
@@ -812,7 +987,8 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     setSelectedQualityIndex(-1);
     setAudioTracks([]);
     setSubtitleTracks([]);
-    setSelectedSubtitleId('off');
+    setHlsActiveSubtitleLines([]);
+    setSelectedSubtitleId((prev) => (prev.startsWith('hls-') ? 'off' : prev));
 
     videoEl.volume = volume > 0 ? volume : 1;
     videoEl.muted = userExplicitMuteRef.current;
@@ -858,16 +1034,58 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     };
 
     let sameStreamRefreshInFlight = false;
-    const tryRefreshSameStreamUrl = async (): Promise<boolean> => {
+    const tryRefreshSameStreamUrl = async (options?: { allowSameUrlReattach?: boolean }): Promise<boolean> => {
       if (hasPreResolvedSources) return false;
       if (!mounted || sameStreamRefreshInFlight) return false;
+
+      const captureResumePos = () => {
+        const cur = videoEl.currentTime > 2 ? videoEl.currentTime : lastGoodTimeRef.current;
+        if (cur > 2) {
+          switchResumeTimeRef.current = cur;
+          lastGoodTimeRef.current = cur;
+        }
+      };
+
+      const findMatchingInList = (list: StreamSourceOption[]) => {
+        const activeLabelLower = activeSource.label.trim().toLowerCase();
+        const activeIdLower = String(activeSource.id || '').trim().toLowerCase();
+        return list.find(
+          (s) =>
+            (activeIdLower && String(s.id || '').trim().toLowerCase() === activeIdLower) ||
+            (activeLabelLower && s.label.trim().toLowerCase() === activeLabelLower)
+        );
+      };
+
+      // 1. Instantly consume pre-warmed background sources if available (< 12 min old)
+      const cachedFresh = freshSourcesCacheRef.current;
+      if (cachedFresh && Date.now() - cachedFresh.resolvedAt < 12 * 60 * 1000 && cachedFresh.sources.length > 0) {
+        latestFreshSources = cachedFresh.sources;
+        const matching = findMatchingInList(cachedFresh.sources);
+        freshSourcesCacheRef.current = null;
+        if (matching && matching.url) {
+          if (matching.url !== activeSource.url) {
+            captureResumePos();
+            sourcesResolvedAtRef.current = cachedFresh.resolvedAt;
+            sameUrlReattachCountRef.current = 0;
+            setStreamSources((prev) => mergeFreshUrls(prev, cachedFresh.sources));
+            return true;
+          }
+          if (options?.allowSameUrlReattach && sameUrlReattachCountRef.current < 1) {
+            captureResumePos();
+            sameUrlReattachCountRef.current += 1;
+            setSourceAttachNonce((n) => n + 1);
+            return true;
+          }
+        }
+      }
+
       const now = Date.now();
-      if (now - lastSameStreamRefreshRef.current < 2 * 60 * 1000) return false;
+      if (now - lastSameStreamRefreshRef.current < 30 * 1000) return false;
+
       sameStreamRefreshInFlight = true;
-      lastSameStreamRefreshRef.current = now;
       const ctrl = new AbortController();
       probeControllers.add(ctrl);
-      const timer = window.setTimeout(() => ctrl.abort(), 3500);
+      const timer = window.setTimeout(() => ctrl.abort(), 10000);
       try {
         const params = new URLSearchParams({
           type: mediaType,
@@ -885,22 +1103,26 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         if (!res.ok || !mounted) return false;
         const data = await res.json().catch(() => ({}));
         const list: StreamSourceOption[] = Array.isArray(data?.sources) ? data.sources : [];
-        const activeLabelLower = activeSource.label.trim().toLowerCase();
-        const activeIdLower = String(activeSource.id || '').trim().toLowerCase();
-        const matching = list.find(
-          (s) =>
-            (activeIdLower && String(s.id || '').trim().toLowerCase() === activeIdLower) ||
-            (activeLabelLower && s.label.trim().toLowerCase() === activeLabelLower)
-        );
-        if (matching && matching.url && matching.url !== activeSource.url) {
-          if (videoEl.currentTime > 2) {
-            switchResumeTimeRef.current = videoEl.currentTime;
-            lastGoodTimeRef.current = videoEl.currentTime;
+        if (list.length === 0) return false;
+
+        // Only record cooldown after a successful fresh resolution
+        latestFreshSources = list;
+        lastSameStreamRefreshRef.current = Date.now();
+        sourcesResolvedAtRef.current = Date.now();
+        const matching = findMatchingInList(list);
+        if (matching && matching.url) {
+          if (matching.url !== activeSource.url) {
+            captureResumePos();
+            sameUrlReattachCountRef.current = 0;
+            setStreamSources((prev) => mergeFreshUrls(prev, list));
+            return true;
           }
-          setStreamSources((prev) =>
-            prev.map((item, idx) => (idx === activeSourceIndex ? { ...item, url: matching.url } : item))
-          );
-          return true;
+          if (options?.allowSameUrlReattach && sameUrlReattachCountRef.current < 1) {
+            captureResumePos();
+            sameUrlReattachCountRef.current += 1;
+            setSourceAttachNonce((n) => n + 1);
+            return true;
+          }
         }
       } catch {}
       finally {
@@ -934,22 +1156,30 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
       const hadActivePlayback =
         settledReady || hadPlaybackThisSessionRef.current || resumeTarget > 5;
-      const lockedToUserOrPlayingStream =
-        !isLiveStream &&
-        !hasPreResolvedSources &&
-        (hadActivePlayback || userManualStreamPickRef.current);
 
-      // If stream token expired mid-playback, quickly refresh the same stream URL once in place
-      if ((hadActivePlayback || lockedToUserOrPlayingStream) && options?.allowTokenRefresh) {
-        if (await tryRefreshSameStreamUrl()) {
+      // 1. On mid-playback expiration/interruption, first try refreshing the exact active stream in place
+      if (hadActivePlayback && !isLiveStream && !hasPreResolvedSources && options?.allowTokenRefresh) {
+        if (await tryRefreshSameStreamUrl({ allowSameUrlReattach: true })) {
           return;
         }
       }
 
       if (!mounted) return;
 
-      // Never switch Server 1 streams automatically mid-content or after user picked a stream
-      if (lockedToUserOrPlayingStream) {
+      // Also pick up any pre-warmed background list before probing backup mirrors
+      if (
+        !latestFreshSources &&
+        !isLiveStream &&
+        !hasPreResolvedSources &&
+        freshSourcesCacheRef.current?.sources?.length
+      ) {
+        latestFreshSources = freshSourcesCacheRef.current.sources;
+        freshSourcesCacheRef.current = null;
+      }
+
+      // 2. If startup failed on a manually picked stream, honor lock only before playback;
+      // mid-playback at 20-30 min, NEVER dead-end if other working Server 1 mirrors exist!
+      if (!hadActivePlayback && userManualStreamPickRef.current && !isLiveStream && !hasPreResolvedSources) {
         setStreamStatus('error');
         setErrorMsg(fallbackMsg);
         setIsBuffering(false);
@@ -958,7 +1188,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
       failedSourceIndicesRef.current.add(activeSourceIndex);
 
-      // Startup auto-failover before playback begins (or multi-source pre-resolved backup)
+      // 3. Auto-failover across healthy Server 1 mirrors (preserving exact timestamp mid-playback)
       const untried = getUntriedSourceIndices(activeSourceIndex);
       if (untried.length > 0) {
         let nextIdx = untried[0];
@@ -990,24 +1220,35 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
         if (nextIdx !== -1 && streamSources[nextIdx]?.url) {
           const nextLabel = streamSources[nextIdx].label;
+          midRecoveryCountRef.current = 0;
+          sameUrlReattachCountRef.current = 0;
           setIsBuffering(true);
+          if (latestFreshSources && latestFreshSources.length > 0) {
+            const freshSnapshot = latestFreshSources;
+            setStreamSources((prev) => mergeFreshUrls(prev, freshSnapshot));
+          }
           setActiveSourceIndex(nextIdx);
-          showToast(`${activeSource.label} unavailable · Trying ${nextLabel}`);
+          showToast(
+            hadActivePlayback && !isLiveStream
+              ? `${activeSource.label} interrupted · Resuming on ${nextLabel}`
+              : `${activeSource.label} unavailable · Trying ${nextLabel}`
+          );
           return;
         }
       }
 
-      // All startup streams failed — show error UI and notify parent (SportStreamModal switches to backup embed server)
+      // All Server 1 mirrors exhausted — show error UI and notify parent
       setStreamStatus('error');
       setErrorMsg(fallbackMsg);
       setIsBuffering(false);
       onStreamUnavailable?.(fallbackMsg);
     };
 
-    // Fast startup guard: switch quickly when backup startup streams exist; give single-feed Live HD streams room to buffer first segment
+    // Fast startup & re-attach watchdog: guards EVERY attach/re-attach (prevents permanent "Loading stream..." hangs)
     const canStartupSwitch = !userManualStreamPickRef.current && hasUntriedBackup();
-    const startupTimeoutMs =
-      isLiveStream && hasPreResolvedSources
+    const startupTimeoutMs = hadPlaybackThisSessionRef.current
+      ? 16000
+      : isLiveStream && hasPreResolvedSources
         ? canStartupSwitch
           ? 9500
           : 22000
@@ -1015,13 +1256,14 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           ? 8500
           : 18000;
     watchdogTimer = window.setTimeout(() => {
-      if (!mounted || settledReady || hadPlaybackThisSessionRef.current) return;
-      if (videoEl.readyState >= 2 || videoEl.currentTime > 0.5) {
+      if (!mounted || settledReady) return;
+      if (videoEl.readyState >= 2 || (videoEl.currentTime > 0.5 && videoEl.buffered.length > 0)) {
         markReady();
         return;
       }
       advanceOrFail(
-        `Stream timed out on ${activeServerLabel}. Please retry or switch to another server.`
+        `Stream timed out on ${activeServerLabel}. Please retry or switch to another server.`,
+        { allowTokenRefresh: true }
       );
     }, startupTimeoutMs);
 
@@ -1042,7 +1284,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     };
 
     // Mid-content stall & freeze recovery:
-    // - Server 1 VOD recovers strictly IN-PLACE on the chosen stream (never switches streams mid-content).
+    // - Server 1 VOD recovers in-place first (nudge, ABR step-down, token refresh), then fails over cleanly at exact timestamp if a mirror dies.
     // - Live Sports / IPTV nudges first, and hands off to backup embed server/channel quickly if stalled.
     let lastNudgeAt = 0;
     let didMediaRecoverThisStall = false;
@@ -1089,8 +1331,8 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       const now = Date.now();
       const stalledForMs = now - stallStartMs;
 
-      // Stage 1 (>= 2.8s): Jump past MSE buffer holes, drop ABR to lowest level temporarily, and resume load
-      if (stalledForMs >= 2800 && now - lastNudgeAt >= 4000) {
+      // Stage 1 (>= 3.0s): Jump past MSE buffer holes, drop ABR to lowest level temporarily, and resume load
+      if (stalledForMs >= 3000 && now - lastNudgeAt >= 4500) {
         lastNudgeAt = now;
         didNudgeStall = true;
         nudgePastBufferGap(videoEl);
@@ -1109,8 +1351,8 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         } catch {}
       }
 
-      // Stage 2 (>= 6.5s): Recover media decoder pipeline in-place
-      if (stalledForMs >= 6500 && !didMediaRecoverThisStall) {
+      // Stage 2 (>= 7.5s): Recover media decoder pipeline in-place
+      if (stalledForMs >= 7500 && !didMediaRecoverThisStall) {
         didMediaRecoverThisStall = true;
         if (hlsRef.current) {
           try {
@@ -1127,8 +1369,9 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         }
       }
 
-      // Stage 3 (>= 10.5s): Switch live channel/embed OR refresh/re-attach the SAME VOD stream at last good time
-      if (stalledForMs >= 10500) {
+      // Stage 3: Switch live channel/embed (>= 10.5s) OR refresh/failover VOD cleanly at exact timestamp (>= 13.5s)
+      const stage3ThresholdMs = isLiveStream ? 10500 : 13500;
+      if (stalledForMs >= stage3ThresholdMs) {
         if (isLiveStream && hasPreResolvedSources) {
           advanceOrFail(
             `Live stream interrupted on ${activeServerLabel}. Switching to backup server...`,
@@ -1139,14 +1382,14 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
         if (!isLiveStream && !didReattachThisStall) {
           didReattachThisStall = true;
-          if (midRecoveryCountRef.current < 2) {
+          if (midRecoveryCountRef.current < 1) {
             midRecoveryCountRef.current += 1;
             const resumeAt = Math.max(videoEl.currentTime || 0, lastGoodTimeRef.current || 0);
             if (resumeAt > 1) {
               switchResumeTimeRef.current = resumeAt;
               lastGoodTimeRef.current = resumeAt;
             }
-            tryRefreshSameStreamUrl().then((refreshed) => {
+            tryRefreshSameStreamUrl({ allowSameUrlReattach: true }).then((refreshed) => {
               if (!mounted || refreshed) return;
               setSourceAttachNonce((n) => n + 1);
             });
@@ -1248,13 +1491,13 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
       const fastFailMode = hasUntriedBackup() && !userManualStreamPickRef.current;
 
-      // Lightweight adaptive buffering: prevents mobile bandwidth starvation & RAM spikes while staying smooth
-      const backBufferLength = isLiveStream ? (isSlowConn ? 8 : isMobileViewport ? 10 : 12) : isSlowConn ? 14 : isMobileViewport ? 18 : 24;
-      const maxBufferLength = isLiveStream ? (isSlowConn ? 12 : isMobileViewport ? 16 : 20) : isSlowConn ? 18 : isMobileViewport ? 28 : 38;
-      const maxMaxBufferLength = isLiveStream ? (isSlowConn ? 24 : isMobileViewport ? 32 : 40) : isSlowConn ? 36 : isMobileViewport ? 56 : 72;
+      // Lightweight adaptive buffering + lean back-buffer eviction so 2-3h movies never hit 30-min MSE exhaustion
+      const backBufferLength = isLiveStream ? (isSlowConn ? 6 : 8) : isSlowConn ? 8 : isMobileViewport ? 10 : 12;
+      const maxBufferLength = isLiveStream ? (isSlowConn ? 12 : isMobileViewport ? 16 : 20) : isSlowConn ? 16 : isMobileViewport ? 24 : 32;
+      const maxMaxBufferLength = isLiveStream ? (isSlowConn ? 24 : isMobileViewport ? 32 : 40) : isSlowConn ? 32 : isMobileViewport ? 48 : 64;
       const maxBufferSize = isLiveStream
         ? (isSlowConn ? 16 : isMobileViewport ? 24 : 32) * 1000 * 1000
-        : (isSlowConn ? 24 : isMobileViewport ? 42 : 60) * 1000 * 1000;
+        : (isSlowConn ? 20 : isMobileViewport ? 34 : 50) * 1000 * 1000;
 
       const hls = new Hls({
         enableWorker: true,
@@ -1281,18 +1524,19 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         abrEwmaSlowVoD: 7,
         abrBandWidthFactor: 0.78,
         abrBandWidthUpFactor: 0.6,
-        manifestLoadingTimeOut: isLiveStream ? (fastFailMode ? 6500 : 12000) : fastFailMode ? 6500 : 12000,
+        manifestLoadingTimeOut: isLiveStream ? (fastFailMode ? 6500 : 12000) : fastFailMode ? 7000 : 12000,
         manifestLoadingMaxRetry: isLiveStream ? (fastFailMode ? 1 : 3) : fastFailMode ? 1 : 4,
-        manifestLoadingRetryDelay: 450,
+        manifestLoadingRetryDelay: 600,
         levelLoadingTimeOut: isLiveStream ? (fastFailMode ? 6500 : 12000) : fastFailMode ? 7000 : 12000,
         levelLoadingMaxRetry: isLiveStream ? (fastFailMode ? 1 : 3) : fastFailMode ? 1 : 4,
-        levelLoadingRetryDelay: 450,
-        fragLoadingTimeOut: isLiveStream ? (fastFailMode ? 11000 : 20000) : 16000,
-        fragLoadingMaxRetry: isLiveStream ? (fastFailMode ? 3 : 5) : 6,
-        fragLoadingRetryDelay: 450,
+        levelLoadingRetryDelay: 600,
+        fragLoadingTimeOut: isLiveStream ? (fastFailMode ? 11000 : 20000) : 18000,
+        fragLoadingMaxRetry: isLiveStream ? (fastFailMode ? 3 : 5) : 5,
+        fragLoadingRetryDelay: 700,
       });
       hlsRef.current = hls;
       let lastAppliedAudioCount = 0;
+      let expiredSegErrCount = 0;
 
       const syncAudioAndSubs = () => {
         if (!mounted) return;
@@ -1383,12 +1627,39 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
         if (details === Hls.ErrorDetails.BUFFER_FULL_ERROR) {
           try {
-            hls.config.maxBufferLength = Math.max(14, Math.floor(hls.config.maxBufferLength / 2));
-            hls.config.maxBufferSize = Math.max(16 * 1000 * 1000, Math.floor(hls.config.maxBufferSize / 2));
+            const flushEnd = Math.max(0, (videoEl.currentTime || 0) - 6);
+            if (flushEnd > 2) {
+              hls.trigger(Hls.Events.BUFFER_FLUSHING, {
+                startOffset: 0,
+                endOffset: flushEnd,
+                type: null,
+              });
+            }
+            hls.config.backBufferLength = 5;
+            hls.config.maxBufferLength = Math.max(12, Math.floor(hls.config.maxBufferLength * 0.65));
+            hls.config.maxBufferSize = Math.max(16 * 1000 * 1000, Math.floor(hls.config.maxBufferSize * 0.65));
           } catch {}
         }
 
         if (!errData.fatal) {
+          if (
+            (details === Hls.ErrorDetails.FRAG_LOAD_ERROR ||
+              details === Hls.ErrorDetails.KEY_LOAD_ERROR ||
+              details === Hls.ErrorDetails.LEVEL_LOAD_ERROR) &&
+            isExpiredOrDenied &&
+            !isLiveStream &&
+            !hasPreResolvedSources
+          ) {
+            expiredSegErrCount += 1;
+            if (expiredSegErrCount >= 2) {
+              advanceOrFail(
+                'Stream session expired. Refreshing playback...',
+                { allowTokenRefresh: true }
+              );
+              return;
+            }
+          }
+
           if (
             details === Hls.ErrorDetails.BUFFER_STALLED_ERROR ||
             details === Hls.ErrorDetails.BUFFER_NUDGE_ON_STALL
@@ -1415,11 +1686,9 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           return;
         }
 
-        const stayStickyMidContent =
-          !isLiveStream &&
-          !hasPreResolvedSources &&
-          (settledReady || hadPlaybackThisSessionRef.current || userManualStreamPickRef.current);
-        const canBackup = !stayStickyMidContent && hasUntriedBackup();
+        const isMidPlayback =
+          settledReady || hadPlaybackThisSessionRef.current || (videoEl.currentTime > 5);
+        const canBackup = !isMidPlayback && !userManualStreamPickRef.current && hasUntriedBackup();
         const isManifestOrLevelFailure =
           details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
           details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT ||
@@ -1427,23 +1696,30 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           details === Hls.ErrorDetails.LEVEL_LOAD_ERROR ||
           details === Hls.ErrorDetails.LEVEL_LOAD_TIMEOUT;
 
-        // Before playback starts, switch fast if manifest/level fails and startup backups exist
-        if (canBackup && (isExpiredOrDenied || (!settledReady && isManifestOrLevelFailure))) {
+        // Immediately refresh or fail over on auth/token expiry (401/403/404/410) or startup manifest failure
+        if (isExpiredOrDenied || (canBackup && !settledReady && isManifestOrLevelFailure)) {
           advanceOrFail(
             'Playback interrupted on Server 1. Please retry or switch to Server 2 or Server 3.',
-            { allowTokenRefresh: isExpiredOrDenied }
+            { allowTokenRefresh: true }
           );
           return;
         }
 
-        const maxNetRetries = stayStickyMidContent ? 8 : canBackup ? 2 : isLiveStream ? 4 : 6;
-        if (errData.type === Hls.ErrorTypes.NETWORK_ERROR && fatalNetRetriesRef.current < maxNetRetries && !isExpiredOrDenied) {
+        const maxNetRetries = isMidPlayback ? 3 : canBackup ? 1 : isLiveStream ? 4 : 4;
+        if (errData.type === Hls.ErrorTypes.NETWORK_ERROR && fatalNetRetriesRef.current < maxNetRetries) {
           fatalNetRetriesRef.current += 1;
-          hls.startLoad(videoEl.currentTime > 1 ? videoEl.currentTime : -1);
+          if (netRetryTimer !== null) window.clearTimeout(netRetryTimer);
+          const resumePos = videoEl.currentTime > 1 ? videoEl.currentTime : -1;
+          netRetryTimer = window.setTimeout(() => {
+            if (!mounted || didTriggerFailover || !hlsRef.current) return;
+            try {
+              hlsRef.current.startLoad(resumePos);
+            } catch {}
+          }, 650);
           return;
         }
 
-        const maxMediaRecoveries = stayStickyMidContent ? 5 : canBackup ? 2 : isLiveStream ? 4 : 4;
+        const maxMediaRecoveries = isMidPlayback ? 4 : canBackup ? 1 : isLiveStream ? 4 : 3;
         if (errData.type === Hls.ErrorTypes.MEDIA_ERROR && fatalMediaRecoveriesRef.current < maxMediaRecoveries) {
           fatalMediaRecoveriesRef.current += 1;
           hls.recoverMediaError();
@@ -1452,7 +1728,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
         advanceOrFail(
           'Playback interrupted on Server 1. Please retry or switch to Server 2 or Server 3.',
-          { allowTokenRefresh: isExpiredOrDenied }
+          { allowTokenRefresh: true }
         );
       });
 
@@ -1710,47 +1986,188 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
   }, [hoverSeek, thumbnailCues.length, streamSources, activeSourceIndex, duration]);
 
   // Combine HLS subtitles + external fetched subtitles cleanly
-  const allSubtitles: SubtitleTrackOption[] = [
-    ...subtitleTracks,
-    ...externalSubTracks.filter(
-      (ext) => !subtitleTracks.some((hlsSub) => hlsSub.label.toLowerCase() === ext.label.toLowerCase())
-    ),
-  ];
+  const allSubtitles: SubtitleTrackOption[] = React.useMemo(
+    () => [
+      ...subtitleTracks,
+      ...externalSubTracks.filter(
+        (ext) => !subtitleTracks.some((hlsSub) => hlsSub.label.toLowerCase() === ext.label.toLowerCase())
+      ),
+    ],
+    [subtitleTracks, externalSubTracks]
+  );
 
-  // Apply selected subtitle track across HLS internal tracks and HTML5 <track> elements
+  // Load external WebVTT cues OR bind HLS internal textTrack cues reliably into our custom caption overlay
   useEffect(() => {
     const videoEl = videoRef.current;
     const hls = hlsRef.current;
 
-    if (hls) {
-      if (selectedSubtitleId.startsWith('hls-')) {
-        const idx = Number(selectedSubtitleId.replace('hls-', ''));
-        hls.subtitleTrack = Number.isFinite(idx) ? idx : -1;
-        hls.subtitleDisplay = true;
-      } else {
+    if (selectedSubtitleId === 'off') {
+      setSubtitleCues([]);
+      setHlsActiveSubtitleLines([]);
+      setSubtitleCueLoading(false);
+      if (hls) {
         hls.subtitleTrack = -1;
         hls.subtitleDisplay = false;
       }
-    }
-
-    if (videoEl) {
-      const tracks = videoEl.textTracks;
-      const extTarget = externalSubTracks.find((t) => t.id === selectedSubtitleId);
-      const hlsTarget = selectedSubtitleId.startsWith('hls-')
-        ? subtitleTracks.find((t) => t.id === selectedSubtitleId)
-        : undefined;
-      for (let i = 0; i < tracks.length; i++) {
-        const track: TextTrack = tracks[i];
-        if (extTarget && track.label === extTarget.label) {
-          track.mode = 'showing';
-        } else if (hlsTarget && track.label === hlsTarget.label) {
-          track.mode = 'showing';
-        } else {
-          track.mode = 'disabled';
+      if (videoEl) {
+        const tracks = videoEl.textTracks;
+        for (let i = 0; i < tracks.length; i++) {
+          tracks[i].mode = 'disabled';
         }
       }
+      return;
     }
-  }, [selectedSubtitleId, externalSubTracks, subtitleTracks]);
+
+    if (selectedSubtitleId.startsWith('hls-')) {
+      setSubtitleCues([]);
+      setSubtitleCueLoading(false);
+      const idx = Number(selectedSubtitleId.replace('hls-', ''));
+      if (hls) {
+        hls.subtitleTrack = Number.isFinite(idx) ? idx : -1;
+        hls.subtitleDisplay = false;
+      }
+
+      if (!videoEl) return;
+      const hlsTarget = subtitleTracks.find((t) => t.id === selectedSubtitleId);
+      const cleanupFns: Array<() => void> = [];
+
+      const syncHlsTrackCues = () => {
+        const tracks = videoEl.textTracks;
+        let matchedTrack: TextTrack | null = null;
+        for (let i = 0; i < tracks.length; i++) {
+          const track = tracks[i];
+          const isMatch =
+            (hlsTarget &&
+              (track.label === hlsTarget.label ||
+                (track.language && hlsTarget.srclang && track.language.toLowerCase().startsWith(hlsTarget.srclang.toLowerCase())))) ||
+            (Number.isFinite(idx) && i === idx);
+          if (isMatch && !matchedTrack) {
+            matchedTrack = track;
+            track.mode = 'hidden';
+          } else {
+            track.mode = 'disabled';
+          }
+        }
+        if (matchedTrack && matchedTrack.activeCues) {
+          const lines: string[] = [];
+          for (let j = 0; j < matchedTrack.activeCues.length; j++) {
+            const cue = matchedTrack.activeCues[j] as VTTCue;
+            const rawText = typeof cue?.text === 'string' ? cue.text : '';
+            rawText
+              .split(/\r?\n/)
+              .map(cleanCueLine)
+              .filter(Boolean)
+              .forEach((line) => lines.push(line));
+          }
+          setHlsActiveSubtitleLines(lines);
+        } else {
+          setHlsActiveSubtitleLines([]);
+        }
+      };
+
+      const bindTracks = () => {
+        while (cleanupFns.length > 0) {
+          cleanupFns.pop()?.();
+        }
+        const tracks = videoEl.textTracks;
+        for (let i = 0; i < tracks.length; i++) {
+          const t = tracks[i];
+          t.addEventListener('cuechange', syncHlsTrackCues);
+          cleanupFns.push(() => t.removeEventListener('cuechange', syncHlsTrackCues));
+        }
+        syncHlsTrackCues();
+      };
+
+      bindTracks();
+      videoEl.textTracks.addEventListener('addtrack', bindTracks);
+      videoEl.addEventListener('timeupdate', syncHlsTrackCues);
+      return () => {
+        videoEl.textTracks.removeEventListener('addtrack', bindTracks);
+        videoEl.removeEventListener('timeupdate', syncHlsTrackCues);
+        while (cleanupFns.length > 0) {
+          cleanupFns.pop()?.();
+        }
+      };
+    }
+
+    // External WebVTT track fetched via same-origin proxy (immune to CORS, <video> crossOrigin, or mirror switches)
+    setHlsActiveSubtitleLines([]);
+    if (hls) {
+      hls.subtitleTrack = -1;
+      hls.subtitleDisplay = false;
+    }
+    if (videoEl) {
+      const tracks = videoEl.textTracks;
+      for (let i = 0; i < tracks.length; i++) {
+        tracks[i].mode = 'disabled';
+      }
+    }
+
+    const extTarget = externalSubTracks.find((t) => t.id === selectedSubtitleId);
+    if (!extTarget?.url) {
+      setSubtitleCues([]);
+      setSubtitleCueLoading(false);
+      return;
+    }
+
+    const cached = subtitleCueCacheRef.current.get(extTarget.url);
+    if (cached && cached.length > 0) {
+      setSubtitleCues(cached);
+      setSubtitleCueLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    let alive = true;
+    setSubtitleCueLoading(true);
+    setSubtitleCues([]);
+
+    fetch(extTarget.url, { signal: controller.signal })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.text();
+      })
+      .then((vttText) => {
+        if (!alive) return;
+        const parsed = parseWebVttCues(vttText);
+        if (parsed.length === 0) {
+          throw new Error('No cues parsed');
+        }
+        subtitleCueCacheRef.current.set(extTarget.url!, parsed);
+        setSubtitleCues(parsed);
+      })
+      .catch((err) => {
+        if (!alive || err?.name === 'AbortError') return;
+        setSubtitleCues([]);
+        setExternalSubTracks((prev) => prev.filter((t) => t.id !== extTarget.id));
+        setSelectedSubtitleId('off');
+        showToast(`Subtitles unavailable for ${extTarget.label}`);
+      })
+      .finally(() => {
+        if (alive) setSubtitleCueLoading(false);
+      });
+
+    return () => {
+      alive = false;
+      controller.abort();
+    };
+  }, [selectedSubtitleId, externalSubTracks, subtitleTracks, showToast]);
+
+  const activeExternalSubtitleLines = React.useMemo(() => {
+    if (selectedSubtitleId === 'off' || selectedSubtitleId.startsWith('hls-') || subtitleCues.length === 0) {
+      return [];
+    }
+    const matches = subtitleCues.filter((cue) => currentTime >= cue.start && currentTime <= cue.end);
+    if (matches.length === 0) return [];
+    return matches.flatMap((m) => m.lines);
+  }, [selectedSubtitleId, subtitleCues, currentTime]);
+
+  const renderedSubtitleLines =
+    selectedSubtitleId === 'off'
+      ? []
+      : selectedSubtitleId.startsWith('hls-')
+        ? hlsActiveSubtitleLines
+        : activeExternalSubtitleLines;
 
   const togglePlayPause = useCallback(() => {
     const v = videoRef.current;
@@ -2240,11 +2657,12 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           }
           if (Number.isFinite(t) && t > 2) {
             lastGoodTimeRef.current = t;
-            if (Date.now() - attachedAtRef.current >= 8000) {
+            if (!v.paused && Date.now() - attachedAtRef.current >= 10000) {
               quickRefreshCountRef.current = 0;
               fatalNetRetriesRef.current = 0;
               fatalMediaRecoveriesRef.current = 0;
               midRecoveryCountRef.current = 0;
+              sameUrlReattachCountRef.current = 0;
             }
           }
           if (abrCappedUntilRef.current > 0 && Date.now() > abrCappedUntilRef.current && hlsRef.current) {
@@ -2355,17 +2773,30 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
             setCreditsCountdown(5);
           }
         }}
-      >
-        {externalSubTracks.map((track) => (
-          <track
-            key={track.id}
-            kind="subtitles"
-            label={track.label}
-            srcLang={track.srclang}
-            src={track.url}
-          />
-        ))}
-      </video>
+      />
+
+      {/* High-Contrast Custom Subtitle Overlay (works in inline, mobile, desktop, and fullscreen) */}
+      {streamStatus !== 'error' && !isEpisodeDrawerOpen && renderedSubtitleLines.length > 0 && (
+        <div
+          aria-live="polite"
+          className={`absolute left-1/2 -translate-x-1/2 z-20 w-full max-w-[92%] sm:max-w-[78%] px-2 flex flex-col items-center gap-1 text-center pointer-events-none transition-[bottom] duration-200 ${
+            controlsVisible
+              ? mediaType === 'tv'
+                ? 'bottom-[114px] sm:bottom-[130px]'
+                : 'bottom-[86px] sm:bottom-[102px]'
+              : 'bottom-5 sm:bottom-8'
+          }`}
+        >
+          {renderedSubtitleLines.map((line, idx) => (
+            <span
+              key={`${idx}-${line}`}
+              className="inline-block px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-md bg-black/80 text-white text-sm sm:text-base md:text-lg lg:text-xl font-medium leading-snug tracking-normal shadow-[0_2px_10px_rgba(0,0,0,0.9)] backdrop-blur-xs whitespace-pre-wrap"
+            >
+              {line}
+            </span>
+          ))}
+        </div>
+      )}
 
       {/* Clean Borderless Loading Animation whenever stream loads or buffers */}
       {streamStatus !== 'error' && isPlayLoading && !isEpisodeDrawerOpen && (
@@ -2950,7 +3381,8 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                   {/* Separate Audio Track Button */}
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.stopPropagation();
                       setHoverSeek(null);
                       setActiveMenu((m) => (m === 'audio' ? 'none' : 'audio'));
                     }}
@@ -2966,7 +3398,8 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                   {/* Separate Subtitles Button */}
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.stopPropagation();
                       setHoverSeek(null);
                       setActiveMenu((m) => (m === 'subtitles' ? 'none' : 'subtitles'));
                     }}
@@ -2975,7 +3408,11 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                       activeMenu === 'subtitles' || selectedSubtitleId !== 'off' ? 'bg-white/20' : ''
                     }`}
                   >
-                    <Captions size={15} />
+                    {subtitleCueLoading ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <Captions size={15} />
+                    )}
                     <span className="hidden md:inline">CC</span>
                   </button>
 
@@ -2983,7 +3420,8 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                   {!isLiveStream && (
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={(e) => {
+                        e.stopPropagation();
                         setHoverSeek(null);
                         setActiveMenu((m) => (m === 'speed' ? 'none' : 'speed'));
                       }}
@@ -3000,7 +3438,8 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                   {/* Video Quality Selector */}
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.stopPropagation();
                       setHoverSeek(null);
                       setActiveMenu((m) => (m === 'quality' ? 'none' : 'quality'));
                     }}
@@ -3148,14 +3587,23 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
 
                   {/* POPOVER: Separate Subtitles */}
                   {activeMenu === 'subtitles' && (
-                    <div className="absolute bottom-[calc(100%+8px)] right-0 w-52 sm:w-56 max-w-[calc(100vw_-_24px)] max-h-[min(48vh,calc(100vh_-_165px))] overflow-y-auto rounded-xl bg-[#0d0d14]/92 backdrop-blur-2xl border border-white/10 p-1.5 shadow-2xl z-50">
-                      <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/55 mb-1">
-                        Subtitles ({allSubtitles.length})
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="absolute bottom-[calc(100%+8px)] right-0 w-52 sm:w-56 max-w-[calc(100vw_-_24px)] max-h-[min(48vh,calc(100vh_-_165px))] overflow-y-auto rounded-xl bg-[#0d0d14]/92 backdrop-blur-2xl border border-white/10 p-1.5 shadow-2xl z-50"
+                    >
+                      <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/55 mb-1 flex items-center justify-between gap-2">
+                        <span>Subtitles ({allSubtitles.length})</span>
+                        {(subtitlesLoading || subtitleCueLoading) && (
+                          <Loader2 size={11} className="animate-spin text-white/70" />
+                        )}
                       </div>
                       <div className="space-y-0.5">
                         <button
                           type="button"
-                          onClick={() => handleSelectSubtitle('off', 'Off')}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleSelectSubtitle('off', 'Off');
+                          }}
                           className={`w-full min-h-[32px] px-2.5 rounded-lg flex items-center justify-between text-xs font-medium transition cursor-pointer ${
                             selectedSubtitleId === 'off'
                               ? 'bg-white text-black font-semibold'
@@ -3171,7 +3619,10 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                             <button
                               key={sub.id}
                               type="button"
-                              onClick={() => handleSelectSubtitle(sub.id, sub.label)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSelectSubtitle(sub.id, sub.label);
+                              }}
                               className={`w-full min-h-[32px] px-2.5 rounded-lg flex items-center justify-between text-xs font-medium transition cursor-pointer ${
                                 active
                                   ? 'bg-white text-black font-semibold'
@@ -3179,14 +3630,38 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
                               }`}
                             >
                               <span className="truncate">{sub.label}</span>
-                              {active && <Check size={13} />}
+                              {active &&
+                                (subtitleCueLoading ? (
+                                  <Loader2 size={12} className="animate-spin shrink-0" />
+                                ) : (
+                                  <Check size={13} className="shrink-0" />
+                                ))}
                             </button>
                           );
                         })}
-                        {allSubtitles.length === 0 && (
-                          <p className="px-2.5 py-2 text-[11px] text-white/55">
-                            No subtitle tracks detected for this stream.
-                          </p>
+                        {subtitlesLoading && allSubtitles.length === 0 && (
+                          <div className="px-2.5 py-2.5 flex items-center gap-2 text-[11px] text-white/70">
+                            <Loader2 size={12} className="animate-spin shrink-0" />
+                            <span>Searching subtitles...</span>
+                          </div>
+                        )}
+                        {!subtitlesLoading && allSubtitles.length === 0 && (
+                          <div className="px-2.5 py-2 flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-white/55">No subtitles available</span>
+                            {!isLiveStream && !hasPreResolvedSources && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSubtitlesFetchNonce((n) => n + 1);
+                                }}
+                                className="px-2 py-1 rounded-md bg-white/10 hover:bg-white/20 text-white text-[10px] font-medium flex items-center gap-1 transition cursor-pointer shrink-0"
+                              >
+                                <RefreshCw size={10} />
+                                <span>Retry</span>
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>

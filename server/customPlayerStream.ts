@@ -3,10 +3,12 @@ import CryptoJS from "crypto-js";
 const STREAM_PRIMARY_API = "https://vidb-02at.onrender.com/api/stream";
 const STREAM_BACKUP_API = "https://vidzy-0aej.onrender.com/api/stream";
 const NXSHA_BASE_URL = "https://nxsha.space";
+const WEB_NXSHA_BASE_URL = "https://web.nxsha.app";
 const PRIMARY_REFERER = "https://embed.filmu.in/";
 const BACKUP_REFERER = "https://player.vidzee.wtf/";
 const NITRO_REFERER = "https://vidout.pages.dev/";
 const NXSHA_REFERER = "https://nxsha.space/";
+const WEB_NXSHA_REFERER = "https://web.nxsha.app/";
 const PLAY4U_REFERER = "https://play4u.org/";
 const NO_REFERER = "none";
 const GITHUB_SUB_RAW = "https://raw.githubusercontent.com/Watchout2025/api/refs/heads/main";
@@ -19,6 +21,7 @@ const ALLOWED_REFERERS = new Set([
   "https://player.moonflix.website/",
   NITRO_REFERER,
   NXSHA_REFERER,
+  WEB_NXSHA_REFERER,
   PLAY4U_REFERER,
   NO_REFERER,
 ]);
@@ -119,11 +122,36 @@ function getSafeReferer(rawRef?: string | null): string {
   return PRIMARY_REFERER;
 }
 
+class SubrequestBudget {
+  private used = 0;
+  readonly limit: number;
+  readonly isEdge: boolean;
+
+  constructor(isEdge: boolean, limit?: number) {
+    this.isEdge = isEdge;
+    this.limit = limit ?? (isEdge ? 42 : 250);
+  }
+
+  remaining(): number {
+    return Math.max(0, this.limit - this.used);
+  }
+
+  tryAcquire(count = 1): boolean {
+    if (this.used + count > this.limit) return false;
+    this.used += count;
+    return true;
+  }
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit = {},
-  timeoutMs = 7000
+  timeoutMs = 7000,
+  budget?: SubrequestBudget
 ): Promise<Response> {
+  if (budget && !budget.tryAcquire(1)) {
+    throw new Error("Subrequest budget exhausted");
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -174,14 +202,26 @@ function getMirrorVideoUrl(originalUrl: string): string | null {
 }
 
 function srtToVtt(srt: string): string {
-  const trimmed = srt.trim();
-  if (trimmed.startsWith("WEBVTT")) {
-    return trimmed;
-  }
-  const normalized = trimmed
+  const cleaned = srt
+    .replace(/^\uFEFF/, "")
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
-    .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
+    .trim();
+  if (!cleaned) return "";
+  if (/^(<!doctype|<html|<head|<body|<script)/i.test(cleaned)) {
+    return "";
+  }
+  const strippedAss = cleaned.replace(/\{\\[^}]*\}/g, "");
+  if (strippedAss.startsWith("WEBVTT")) {
+    return `${strippedAss}\n`;
+  }
+  const normalized = strippedAss
+    .replace(/(^|\n)(\d):(\d{2}:\d{2})[,.](\d{3})/g, "$10$2:$3.$4")
+    .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2")
+    .replace(/(\d{2}:\d{2}),(\d{3})/g, "$1.$2");
+  if (!/\d{2}:\d{2}(?::\d{2})?\.\d{3}\s*-->/.test(normalized)) {
+    return "";
+  }
   return `WEBVTT\n\n${normalized}\n`;
 }
 
@@ -213,7 +253,8 @@ interface ProbeOutcome {
 async function probeStreamWithReferer(
   streamUrl: string,
   referer: string,
-  hintType?: string
+  hintType?: string,
+  budget?: SubrequestBudget
 ): Promise<ProbeOutcome> {
   if (!isSafeExternalHttpUrl(streamUrl)) {
     return { ok: false, referer, allowDirectCors: false };
@@ -237,7 +278,8 @@ async function probeStreamWithReferer(
         headers,
         redirect: "follow",
       },
-      2800
+      2800,
+      budget
     );
     const finalUrl = res.url || streamUrl;
     if (!isSafeExternalHttpUrl(finalUrl)) {
@@ -257,9 +299,14 @@ async function probeStreamWithReferer(
     const mayBeDisguisedText =
       ct.includes("text/plain") ||
       ct.includes("text/html") ||
+      ct.includes("application/json") ||
       (streamKind === "hls" && (ct.startsWith("image/") || ct.includes("javascript") || ct.includes("octet-stream")));
 
     if (mayBeDisguisedText) {
+      if (streamKind === "mp4") {
+        res.body?.cancel().catch(() => {});
+        return { ok: false, status: res.status, referer, allowDirectCors: false };
+      }
       const sample = (await res.text()).slice(0, 64).trimStart();
       if (!sample.startsWith("#EXTM3U")) {
         return { ok: false, status: res.status, referer, allowDirectCors: false };
@@ -274,8 +321,12 @@ async function probeStreamWithReferer(
   }
 }
 
-async function probePlayableUrl(streamUrl: string, referer: string): Promise<boolean> {
-  const outcome = await probeStreamWithReferer(streamUrl, referer);
+async function probePlayableUrl(
+  streamUrl: string,
+  referer: string,
+  budget?: SubrequestBudget
+): Promise<boolean> {
+  const outcome = await probeStreamWithReferer(streamUrl, referer, undefined, budget);
   return outcome.ok;
 }
 
@@ -299,9 +350,13 @@ interface ResolvedSource {
   isHevc?: boolean;
 }
 
-// Dynamic public cipher key cache for nxsha.space embed API
+// Dynamic public cipher key cache for nxsha.space & web.nxsha.app embed APIs
 const NXSHA_KEY_TTL_MS = 6 * 60 * 60 * 1000;
-let cachedNxshaKey: { value: string; fetchedAt: number } | null = null;
+const SEED_NXSHA_KEY = "38c8cd65d781936f4b9fe1fd985234fd7335699855051abf76ea3493bcfc0120";
+let cachedNxshaKey: { value: string; fetchedAt: number } | null = {
+  value: SEED_NXSHA_KEY,
+  fetchedAt: Date.now(),
+};
 let nxshaKeyPromise: Promise<string | null> | null = null;
 
 function readEnvKey(): string {
@@ -313,7 +368,10 @@ function readEnvKey(): string {
   }
 }
 
-export async function getNxshaPayloadKey(forceRefresh = false): Promise<string | null> {
+export async function getNxshaPayloadKey(
+  forceRefresh = false,
+  budget?: SubrequestBudget
+): Promise<string | null> {
   const envKey = readEnvKey();
   if (envKey) return envKey;
 
@@ -331,7 +389,8 @@ export async function getNxshaPayloadKey(forceRefresh = false): Promise<string |
       const htmlRes = await fetchWithTimeout(
         `${NXSHA_BASE_URL}/embed/movie/550`,
         { headers: { "User-Agent": DEFAULT_UA, Accept: "text/html" } },
-        4000
+        4000,
+        budget
       );
       if (!htmlRes.ok) return null;
       const html = await htmlRes.text();
@@ -339,10 +398,11 @@ export async function getNxshaPayloadKey(forceRefresh = false): Promise<string |
       const rawChunks = Array.from(
         new Set(html.match(/\/_next\/static\/chunks\/[^"'\s<>]+\.js/g) || [])
       );
+      const maxInitial = budget?.isEdge ? 8 : 14;
       const filteredChunks = rawChunks
         .filter((c) => !/(turbopack|webpack|polyfills|framework|main-app)/i.test(c))
         .reverse()
-        .slice(0, 14);
+        .slice(0, maxInitial);
 
       const extractKeyFromJs = (jsText: string): string | null => {
         const idx = jsText.indexOf("AES.decrypt(");
@@ -353,11 +413,13 @@ export async function getNxshaPayloadKey(forceRefresh = false): Promise<string |
       };
 
       const nestedSet = new Set<string>();
-      for (let i = 0; i < filteredChunks.length; i += 5) {
-        const batch = filteredChunks.slice(i, i + 5);
+      const batchSize = budget?.isEdge ? 4 : 5;
+      for (let i = 0; i < filteredChunks.length; i += batchSize) {
+        if (budget && budget.remaining() <= 2) break;
+        const batch = filteredChunks.slice(i, i + batchSize);
         const bodies = await Promise.all(
           batch.map((chunkPath) =>
-            fetchWithTimeout(`${NXSHA_BASE_URL}${chunkPath}`, { headers: { "User-Agent": DEFAULT_UA } }, 3800)
+            fetchWithTimeout(`${NXSHA_BASE_URL}${chunkPath}`, { headers: { "User-Agent": DEFAULT_UA } }, 3800, budget)
               .then((r) => (r.ok ? r.text() : ""))
               .catch(() => "")
           )
@@ -375,12 +437,14 @@ export async function getNxshaPayloadKey(forceRefresh = false): Promise<string |
         }
       }
 
-      const nestedChunks = Array.from(nestedSet).reverse().slice(0, 10);
-      for (let i = 0; i < nestedChunks.length; i += 5) {
-        const batch = nestedChunks.slice(i, i + 5);
+      const maxNested = budget?.isEdge ? 4 : 10;
+      const nestedChunks = Array.from(nestedSet).reverse().slice(0, maxNested);
+      for (let i = 0; i < nestedChunks.length; i += batchSize) {
+        if (budget && budget.remaining() <= 2) break;
+        const batch = nestedChunks.slice(i, i + batchSize);
         const bodies = await Promise.all(
           batch.map((chunkPath) =>
-            fetchWithTimeout(`${NXSHA_BASE_URL}${chunkPath}`, { headers: { "User-Agent": DEFAULT_UA } }, 3800)
+            fetchWithTimeout(`${NXSHA_BASE_URL}${chunkPath}`, { headers: { "User-Agent": DEFAULT_UA } }, 3800, budget)
               .then((r) => (r.ok ? r.text() : ""))
               .catch(() => "")
           )
@@ -514,6 +578,48 @@ function formatNxshaLabel(provider: string, rawLabel?: string, rawQuality?: stri
   if (provider === "k4khdhub") {
     return clean ? `Ultra MP4 • ${clean}` : "Ultra MP4 • HD";
   }
+  if (provider === "awsind") {
+    return clean ? `Multi-Lang HLS • ${clean}` : "Multi-Lang HLS";
+  }
+  if (provider === "zoko") {
+    return clean ? `Anime HLS • ${clean}` : "Anime HLS • HD";
+  }
+  if (provider === "mhbox") {
+    return clean ? `Hindi Multi • ${clean}` : "Hindi Multi • HD";
+  }
+  if (provider === "bdxs") {
+    return clean ? `Multi Blue • ${clean}` : "Multi Blue • HD";
+  }
+  if (provider === "stvv") {
+    return clean ? `Fast Stream • ${clean}` : "Fast Stream • HD";
+  }
+  if (provider === "imovr") {
+    return clean ? `Top HD • ${clean}` : "Top HD";
+  }
+  if (provider === "yomovies") {
+    return clean ? `Hindi Cinema • ${clean}` : "Hindi Cinema • HD";
+  }
+  if (provider === "vidapi") {
+    return clean ? `Cloud API • ${clean}` : "Cloud API • HD";
+  }
+  if (provider === "levi") {
+    return clean ? `Ultra Stream • ${clean}` : "Ultra Stream • HD";
+  }
+  if (provider === "toonstream") {
+    return clean ? `Toon Hindi • ${clean}` : "Toon Hindi • HD";
+  }
+  if (provider === "tamilblasters") {
+    return clean ? `Regional HD • ${clean}` : "Regional HD";
+  }
+  if (provider === "filmyfly") {
+    return clean ? `Bollywood FHD • ${clean}` : "Bollywood FHD";
+  }
+  if (provider === "moviesdrive") {
+    return clean ? `Drive 4K • ${clean}` : "Drive 4K • HD";
+  }
+  if (provider === "movone") {
+    return clean ? `MovOne HD • ${clean}` : "MovOne HD";
+  }
   return clean || "Adaptive HD Stream";
 }
 
@@ -553,23 +659,24 @@ async function resolveNxshaSources(
   isTv: boolean,
   season: number,
   episode: number,
-  imdbId: string
+  imdbId: string,
+  budget?: SubrequestBudget
 ): Promise<ResolvedSource[]> {
-  let activeKey = await getNxshaPayloadKey();
+  let activeKey = await getNxshaPayloadKey(false, budget);
   if (!activeKey) return [];
 
   const providers: Array<{ scraper: string; preferRef: string; fallbackRef: string; maxPick: number }> = [
-    { scraper: "nitro", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: 3 },
-    { scraper: "icemango", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: 2 },
-    { scraper: "purstream", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: 2 },
-    { scraper: "watchout", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: 2 },
-    { scraper: "vixolity", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: 2 },
-    { scraper: "ophim", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: 2 },
-    { scraper: "castle", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: 4 },
-    { scraper: "mahalala", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: 3 },
-    { scraper: "streamflix", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: 2 },
-    { scraper: "hdhub4u", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: 3 },
-    { scraper: "k4khdhub", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: 3 },
+    { scraper: "nitro", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 2 : 3 },
+    { scraper: "icemango", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "purstream", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "watchout", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "vixolity", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "ophim", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "castle", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 2 : 4 },
+    { scraper: "mahalala", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 3 },
+    { scraper: "streamflix", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "hdhub4u", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 3 },
+    { scraper: "k4khdhub", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 3 },
   ];
 
   const embedReferer = isTv
@@ -603,7 +710,8 @@ async function resolveNxshaSources(
           Accept: "application/json",
         },
       },
-      4200
+      4200,
+      budget
     );
     if (!res.ok) return { sources: [], decryptFailed: false };
     const json: any = await res.json();
@@ -643,11 +751,12 @@ async function resolveNxshaSources(
 
     const probed = await Promise.all(
       ordered.map(async (item, idx) => {
+        if (budget && budget.remaining() < 1) return null;
         const rawUrl = item.url.trim();
         const kind = detectStreamType(rawUrl, item.type);
-        let probe = await probeStreamWithReferer(rawUrl, cfg.preferRef, item.type);
-        if (!probe.ok && cfg.fallbackRef !== cfg.preferRef) {
-          probe = await probeStreamWithReferer(rawUrl, cfg.fallbackRef, item.type);
+        let probe = await probeStreamWithReferer(rawUrl, cfg.preferRef, item.type, budget);
+        if (!probe.ok && cfg.fallbackRef !== cfg.preferRef && (!budget?.isEdge || budget.remaining() > 2)) {
+          probe = await probeStreamWithReferer(rawUrl, cfg.fallbackRef, item.type, budget);
         }
         if (!probe.ok) return null;
 
@@ -681,11 +790,269 @@ async function resolveNxshaSources(
   const needsKeyRefresh = settled.some(
     (item) => item.status === "fulfilled" && item.value.decryptFailed
   );
-  if (needsKeyRefresh) {
-    const refreshedKey = await getNxshaPayloadKey(true);
+  if (needsKeyRefresh && (!budget?.isEdge || budget.remaining() > 14)) {
+    const refreshedKey = await getNxshaPayloadKey(true, budget);
     if (refreshedKey && refreshedKey !== activeKey) {
       activeKey = refreshedKey;
       settled = await Promise.allSettled(providers.map((cfg) => queryProvider(cfg, activeKey!)));
+    }
+  }
+
+  const results: ResolvedSource[] = [];
+  for (const item of settled) {
+    if (item.status === "fulfilled" && item.value.sources.length > 0) {
+      results.push(...item.value.sources);
+    }
+  }
+  return results;
+}
+
+let cachedWebNxshaKey: { value: string; fetchedAt: number } | null = {
+  value: SEED_NXSHA_KEY,
+  fetchedAt: Date.now(),
+};
+let webNxshaKeyPromise: Promise<string | null> | null = null;
+
+async function getWebNxshaPayloadKey(
+  forceRefresh = false,
+  budget?: SubrequestBudget
+): Promise<string | null> {
+  if (!forceRefresh && cachedWebNxshaKey && Date.now() - cachedWebNxshaKey.fetchedAt < NXSHA_KEY_TTL_MS) {
+    return cachedWebNxshaKey.value;
+  }
+  if (forceRefresh) {
+    cachedWebNxshaKey = null;
+  }
+  if (webNxshaKeyPromise) return webNxshaKeyPromise;
+
+  webNxshaKeyPromise = (async () => {
+    try {
+      const htmlRes = await fetchWithTimeout(
+        `${WEB_NXSHA_BASE_URL}/embed/movie/550`,
+        { headers: { "User-Agent": DEFAULT_UA, Accept: "text/html" } },
+        4000,
+        budget
+      );
+      if (!htmlRes.ok) return null;
+      const html = await htmlRes.text();
+      const rawChunks = Array.from(
+        new Set(html.match(/\/_next\/static\/chunks\/[^"'\s<>]+\.js/g) || [])
+      );
+      const maxInitial = budget?.isEdge ? 8 : 14;
+      const filteredChunks = rawChunks
+        .filter((c) => !/(turbopack|webpack|polyfills|framework|main-app)/i.test(c))
+        .reverse()
+        .slice(0, maxInitial);
+
+      const extractKeyFromJs = (jsText: string): string | null => {
+        const idx = jsText.indexOf("AES.decrypt(");
+        if (idx === -1) return null;
+        const snippet = jsText.slice(Math.max(0, idx - 240), idx + 80);
+        const match = snippet.match(/["']([a-f0-9]{32,128})["']/i);
+        return match ? match[1] : null;
+      };
+
+      const nestedSet = new Set<string>();
+      const batchSize = budget?.isEdge ? 4 : 5;
+      for (let i = 0; i < filteredChunks.length; i += batchSize) {
+        if (budget && budget.remaining() <= 2) break;
+        const batch = filteredChunks.slice(i, i + batchSize);
+        const bodies = await Promise.all(
+          batch.map((chunkPath) =>
+            fetchWithTimeout(`${WEB_NXSHA_BASE_URL}${chunkPath}`, { headers: { "User-Agent": DEFAULT_UA } }, 3800, budget)
+              .then((r) => (r.ok ? r.text() : ""))
+              .catch(() => "")
+          )
+        );
+        for (const body of bodies) {
+          const found = extractKeyFromJs(body);
+          if (found) {
+            cachedWebNxshaKey = { value: found, fetchedAt: Date.now() };
+            return found;
+          }
+          for (const m of body.match(/static\/chunks\/[a-z0-9._-]+\.js/gi) || []) {
+            const path = `/_next/${m}`;
+            if (!rawChunks.includes(path)) nestedSet.add(path);
+          }
+        }
+      }
+
+      const maxNested = budget?.isEdge ? 4 : 14;
+      const nestedChunks = Array.from(nestedSet).reverse().slice(0, maxNested);
+      for (let i = 0; i < nestedChunks.length; i += batchSize) {
+        if (budget && budget.remaining() <= 2) break;
+        const batch = nestedChunks.slice(i, i + batchSize);
+        const bodies = await Promise.all(
+          batch.map((chunkPath) =>
+            fetchWithTimeout(`${WEB_NXSHA_BASE_URL}${chunkPath}`, { headers: { "User-Agent": DEFAULT_UA } }, 3800, budget)
+              .then((r) => (r.ok ? r.text() : ""))
+              .catch(() => "")
+          )
+        );
+        for (const body of bodies) {
+          const found = extractKeyFromJs(body);
+          if (found) {
+            cachedWebNxshaKey = { value: found, fetchedAt: Date.now() };
+            return found;
+          }
+        }
+      }
+    } catch {}
+    return null;
+  })().finally(() => {
+    webNxshaKeyPromise = null;
+  });
+
+  return webNxshaKeyPromise;
+}
+
+async function resolveWebNxshaExtraSources(
+  tmdbId: string,
+  isTv: boolean,
+  season: number,
+  episode: number,
+  imdbId: string,
+  budget?: SubrequestBudget
+): Promise<ResolvedSource[]> {
+  let activeKey = await getWebNxshaPayloadKey(false, budget);
+  if (!activeKey) return [];
+
+  const allExtraProviders: Array<{ scraper: string; preferRef: string; fallbackRef: string; maxPick: number }> = [
+    { scraper: "zoko", preferRef: WEB_NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "movone", preferRef: WEB_NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "mhbox", preferRef: WEB_NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "bdxs", preferRef: WEB_NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "yomovies", preferRef: NO_REFERER, fallbackRef: WEB_NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "filmyfly", preferRef: NO_REFERER, fallbackRef: WEB_NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "moviesdrive", preferRef: NO_REFERER, fallbackRef: WEB_NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "toonstream", preferRef: WEB_NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "vidapi", preferRef: WEB_NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "stvv", preferRef: WEB_NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "imovr", preferRef: WEB_NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "levi", preferRef: WEB_NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "tamilblasters", preferRef: NO_REFERER, fallbackRef: WEB_NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "awsind", preferRef: WEB_NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+  ];
+
+  // On Cloudflare Free Plan (50 subrequest cap), query top high-yield direct scrapers while preserving probe budget
+  const extraProviders = budget?.isEdge ? allExtraProviders.slice(0, 8) : allExtraProviders;
+
+  const embedReferer = isTv
+    ? `${WEB_NXSHA_BASE_URL}/embed/tv/${encodeURIComponent(tmdbId)}/${season}/${episode}`
+    : `${WEB_NXSHA_BASE_URL}/embed/movie/${encodeURIComponent(tmdbId)}`;
+
+  const queryWebProvider = async (
+    cfg: { scraper: string; preferRef: string; fallbackRef: string; maxPick: number },
+    key: string
+  ): Promise<{ sources: ResolvedSource[]; decryptFailed: boolean }> => {
+    if (budget?.isEdge && budget.remaining() <= 14) {
+      return { sources: [], decryptFailed: false };
+    }
+    const q = encryptNxshaPayload(
+      {
+        ex_lang: false,
+        provider: cfg.scraper,
+        tmdbId,
+        imdb_id: imdbId || undefined,
+        type: isTv ? "tv" : "movie",
+        season,
+        episode,
+      },
+      key
+    );
+    const res = await fetchWithTimeout(
+      `${WEB_NXSHA_BASE_URL}/api/sources`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": DEFAULT_UA,
+          Referer: embedReferer,
+          Accept: "application/json",
+        },
+        body: JSON.stringify({ q }),
+      },
+      4200,
+      budget
+    );
+    if (!res.ok) return { sources: [], decryptFailed: false };
+    const json: any = await res.json();
+    if (!json?._hash) return { sources: [], decryptFailed: false };
+    const decrypted = decryptNxshaHash(json._hash, key);
+    if (!decrypted) return { sources: [], decryptFailed: true };
+    if (decrypted?.tmdbId && /^\d+$/.test(String(decrypted.tmdbId)) && String(decrypted.tmdbId) !== String(tmdbId)) {
+      return { sources: [], decryptFailed: false };
+    }
+    if (decrypted?.type) {
+      const returnedIsTv = String(decrypted.type).toLowerCase() === "tv";
+      if (returnedIsTv !== isTv) return { sources: [], decryptFailed: false };
+    }
+    const rawList: any[] = Array.isArray(decrypted?.sources) ? decrypted.sources : [];
+    const usable = rawList.filter(
+      (s) =>
+        s &&
+        typeof s.url === "string" &&
+        !s.isEmbed &&
+        String(s.type || "").toLowerCase() !== "embed" &&
+        isSafeExternalHttpUrl(s.url.trim()) &&
+        isNxshaUrlCompatible(s.url.trim(), isTv, tmdbId, season, episode)
+    );
+    if (usable.length === 0) return { sources: [], decryptFailed: false };
+
+    const ordered = [...usable]
+      .sort(
+        (a, b) =>
+          scoreNxshaCandidate(String(b.label || b.quality || ""), b.url) -
+          scoreNxshaCandidate(String(a.label || a.quality || ""), a.url)
+      )
+      .slice(0, cfg.maxPick);
+
+    const probed = await Promise.all(
+      ordered.map(async (item, idx) => {
+        if (budget && budget.remaining() < 1) return null;
+        const rawUrl = item.url.trim();
+        const kind = detectStreamType(rawUrl, item.type);
+        let probe = await probeStreamWithReferer(rawUrl, cfg.preferRef, item.type, budget);
+        if (!probe.ok && cfg.fallbackRef !== cfg.preferRef && (!budget?.isEdge || budget.remaining() > 2)) {
+          probe = await probeStreamWithReferer(rawUrl, cfg.fallbackRef, item.type, budget);
+        }
+        if (!probe.ok) return null;
+
+        const label = formatNxshaLabel(cfg.scraper, item.label, item.quality);
+        const canDirectMp4 = kind === "mp4" && (probe.allowDirectCors || probe.referer === NO_REFERER);
+        const canDirectHls = kind === "hls" && probe.allowDirectCors && probe.referer === NO_REFERER;
+        const finalUrl =
+          canDirectMp4 || canDirectHls ? rawUrl : toProxyUrl(rawUrl, probe.referer);
+
+        return {
+          id: `wnx-${cfg.scraper}-${idx}`,
+          label,
+          quality: String(item.quality || item.label || "HD")
+            .replace(/\s*-\s*\[NX\]/gi, "")
+            .replace(/\b(nxsha|play4u)\b/gi, "")
+            .trim() || "HD",
+          streamType: kind,
+          isHevc: isHevcMp4Url(rawUrl) || Boolean(probe.isMatroska),
+          url: finalUrl,
+        } as ResolvedSource;
+      })
+    );
+
+    return {
+      sources: probed.filter((x): x is ResolvedSource => Boolean(x)),
+      decryptFailed: false,
+    };
+  };
+
+  let settled = await Promise.allSettled(extraProviders.map((cfg) => queryWebProvider(cfg, activeKey!)));
+  const needsKeyRefresh = settled.some(
+    (item) => item.status === "fulfilled" && item.value.decryptFailed
+  );
+  if (needsKeyRefresh && (!budget?.isEdge || budget.remaining() > 14)) {
+    const refreshedKey = await getWebNxshaPayloadKey(true, budget);
+    if (refreshedKey && refreshedKey !== activeKey) {
+      activeKey = refreshedKey;
+      settled = await Promise.allSettled(extraProviders.map((cfg) => queryWebProvider(cfg, activeKey!)));
     }
   }
 
@@ -702,10 +1069,42 @@ async function probeNitroCandidate(
   candidateUrl: string,
   id: string,
   label: string,
-  quality: string
+  quality: string,
+  budget?: SubrequestBudget
 ): Promise<ResolvedSource | null> {
   const cleanUrl = candidateUrl.trim();
   if (!cleanUrl || cleanUrl.includes("#") || !isSafeExternalHttpUrl(cleanUrl)) {
+    return null;
+  }
+
+  const makeSource = (url: string, kind: "hls" | "mp4", outcome: ProbeOutcome): ResolvedSource => {
+    const canDirectMp4 =
+      kind === "mp4" && (outcome.allowDirectCors || outcome.referer === NO_REFERER);
+    const finalUrl = canDirectMp4 ? url : toProxyUrl(url, outcome.referer);
+    return {
+      id,
+      label,
+      quality,
+      streamType: kind,
+      isHevc: isHevcMp4Url(url),
+      url: finalUrl,
+    };
+  };
+
+  if (budget?.isEdge) {
+    const kind = detectStreamType(cleanUrl);
+    let outcome = await probeStreamWithReferer(cleanUrl, NITRO_REFERER, kind, budget);
+    if (!outcome.ok && budget.remaining() > 2) {
+      outcome = await probeStreamWithReferer(cleanUrl, NO_REFERER, kind, budget);
+    }
+    if (outcome.ok) return makeSource(cleanUrl, kind, outcome);
+
+    const mirrorUrl = getMirrorVideoUrl(cleanUrl);
+    if (mirrorUrl && isSafeExternalHttpUrl(mirrorUrl) && budget.remaining() > 2) {
+      const mKind = detectStreamType(mirrorUrl);
+      const mOutcome = await probeStreamWithReferer(mirrorUrl, NO_REFERER, mKind, budget);
+      if (mOutcome.ok) return makeSource(mirrorUrl, mKind, mOutcome);
+    }
     return null;
   }
 
@@ -713,27 +1112,13 @@ async function probeNitroCandidate(
     const outcomes = await Promise.all(
       batch.map(async (attempt) => {
         const kind = detectStreamType(attempt.url);
-        const outcome = await probeStreamWithReferer(attempt.url, attempt.ref, kind);
+        const outcome = await probeStreamWithReferer(attempt.url, attempt.ref, kind, budget);
         return { attempt, kind, outcome };
       })
     );
     const hit = outcomes.find((item) => item.outcome.ok);
     if (!hit) return null;
-
-    const canDirectMp4 =
-      hit.kind === "mp4" && (hit.outcome.allowDirectCors || hit.outcome.referer === NO_REFERER);
-    const finalUrl = canDirectMp4
-      ? hit.attempt.url
-      : toProxyUrl(hit.attempt.url, hit.outcome.referer);
-
-    return {
-      id,
-      label,
-      quality,
-      streamType: hit.kind,
-      isHevc: isHevcMp4Url(hit.attempt.url),
-      url: finalUrl,
-    };
+    return makeSource(hit.attempt.url, hit.kind, hit.outcome);
   };
 
   const primaryHit = await probeBatch([
@@ -756,20 +1141,22 @@ async function resolveNitroSources(
   tmdbId: string,
   isTv: boolean,
   season: number,
-  episode: number
+  episode: number,
+  budget?: SubrequestBudget
 ): Promise<ResolvedSource[]> {
   try {
     if (isTv) {
       const seasonRes = await fetchWithTimeout(
         `${GITHUB_SUB_RAW}/hls/tv/${encodeURIComponent(tmdbId)}/S${season}.json`,
         { headers: { "User-Agent": DEFAULT_UA } },
-        3500
+        3500,
+        budget
       );
       if (!seasonRes.ok) return [];
       const seasonMap: any = await seasonRes.json();
       const candidate = seasonMap?.[String(episode)];
       if (typeof candidate !== "string") return [];
-      const probed = await probeNitroCandidate(candidate, "nitro", "Nitro • Multi-Audio", "Multi-Audio");
+      const probed = await probeNitroCandidate(candidate, "nitro", "Nitro • Multi-Audio", "Multi-Audio", budget);
       return probed ? [probed] : [];
     }
 
@@ -777,14 +1164,16 @@ async function resolveNitroSources(
       fetchWithTimeout(
         `${GITHUB_SUB_RAW}/hls/movie/${encodeURIComponent(tmdbId)}`,
         { headers: { "User-Agent": DEFAULT_UA } },
-        3500
+        3500,
+        budget
       )
         .then((r) => (r.ok ? r.text() : ""))
         .catch(() => ""),
       fetchWithTimeout(
         `${GITHUB_SUB_RAW}/orion/movie/${encodeURIComponent(tmdbId)}`,
         { headers: { "User-Agent": DEFAULT_UA } },
-        3500
+        3500,
+        budget
       )
         .then((r) => (r.ok ? r.text() : ""))
         .catch(() => ""),
@@ -804,7 +1193,7 @@ async function resolveNitroSources(
 
     if (rawCandidates.length === 0) return [];
     const settled = await Promise.all(
-      rawCandidates.map((c) => probeNitroCandidate(c.url, c.id, c.label, c.quality))
+      rawCandidates.map((c) => probeNitroCandidate(c.url, c.id, c.label, c.quality, budget))
     );
     return settled.filter((s): s is ResolvedSource => Boolean(s));
   } catch {
@@ -816,7 +1205,8 @@ async function resolvePrimarySources(
   tmdbId: string,
   isTv: boolean,
   season: number,
-  episode: number
+  episode: number,
+  budget?: SubrequestBudget
 ): Promise<{ sources: ResolvedSource[]; thumbnailsUrl?: string; error?: string }> {
   const endpointUrl = isTv
     ? `${STREAM_PRIMARY_API}?tmdb=${encodeURIComponent(tmdbId)}&s=${season}&e=${episode}`
@@ -832,7 +1222,8 @@ async function resolvePrimarySources(
           Accept: "application/json",
         },
       },
-      5000
+      5000,
+      budget
     );
 
     if (!primaryRes.ok) {
@@ -874,9 +1265,9 @@ async function resolvePrimarySources(
       return { sources: [], error: data?.error || "Primary stream unavailable" };
     }
 
-    const candidates = rawSources.slice(0, 2);
+    const candidates = rawSources.slice(0, budget?.isEdge ? 1 : 2);
     const probeResults = await Promise.all(
-      candidates.map((s) => probePlayableUrl(s.url, PRIMARY_REFERER))
+      candidates.map((s) => probePlayableUrl(s.url, PRIMARY_REFERER, budget))
     );
     const playableSources = candidates.filter((_, idx) => probeResults[idx]);
 
@@ -908,7 +1299,8 @@ async function resolveBackupSources(
   tmdbId: string,
   isTv: boolean,
   season: number,
-  episode: number
+  episode: number,
+  budget?: SubrequestBudget
 ): Promise<{ sources: ResolvedSource[]; thumbnailsUrl?: string }> {
   const endpointUrl = isTv
     ? `${STREAM_BACKUP_API}?type=tv&tmdb=${encodeURIComponent(tmdbId)}&s=${season}&e=${episode}`
@@ -924,7 +1316,8 @@ async function resolveBackupSources(
           Accept: "application/json",
         },
       },
-      5000
+      5000,
+      budget
     );
 
     if (!backupRes.ok) return { sources: [] };
@@ -954,9 +1347,9 @@ async function resolveBackupSources(
 
     if (data?.available === false || backupUrls.length === 0) return { sources: [] };
 
-    const candidates = backupUrls.slice(0, 2);
+    const candidates = backupUrls.slice(0, budget?.isEdge ? 1 : 2);
     const probeResults = await Promise.all(
-      candidates.map((s) => probePlayableUrl(s.url, BACKUP_REFERER))
+      candidates.map((s) => probePlayableUrl(s.url, BACKUP_REFERER, budget))
     );
     const playableBackups = candidates.filter((_, idx) => probeResults[idx]);
     if (playableBackups.length === 0) return { sources: [] };
@@ -1039,7 +1432,8 @@ async function resolvePlay4uSources(
   imdbId: string,
   isTv: boolean,
   season: number,
-  episode: number
+  episode: number,
+  budget?: SubrequestBudget
 ): Promise<{ sources: ResolvedSource[]; thumbnailsUrl?: string }> {
   if (!imdbId || !/^tt\d+$/i.test(imdbId)) return { sources: [] };
   const sPad = String(season).padStart(2, "0");
@@ -1054,23 +1448,25 @@ async function resolvePlay4uSources(
       {
         headers: {
           "User-Agent": DEFAULT_UA,
-          Referer: "https://mooflix.online/",
+          Referer: PLAY4U_REFERER,
           Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
         },
       },
-      4800
+      5000,
+      budget
     );
-    if (!res.ok) {
+    if (!res.ok && (!budget?.isEdge || budget.remaining() > 14)) {
       res = await fetchWithTimeout(
         pageUrl,
         {
           headers: {
             "User-Agent": DEFAULT_UA,
-            Referer: "https://play4u.org/",
+            Referer: "https://mooflix.online/",
             Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
           },
         },
-        4500
+        4500,
+        budget
       );
     }
     if (!res.ok) return { sources: [] };
@@ -1094,16 +1490,25 @@ async function resolvePlay4uSources(
     if (rawStreams.length === 0) return { sources: [] };
 
     let resolvedVtt: string | undefined;
-    const candidates = rawStreams.slice(0, 4);
+    const candidates = rawStreams.slice(0, budget?.isEdge ? 2 : 4);
     const settled = await Promise.all(
       candidates.map(async (st, idx) => {
+        if (budget && budget.remaining() < 1) return null;
         const rawM3u8 = unsealPlay4uValue(st?.m3u8_url || st?.hls || st?.stream_url || st?.url || "", sealKey);
         if (!rawM3u8 || !isSafeExternalHttpUrl(rawM3u8)) return null;
-        const [refProbe, noRefProbe] = await Promise.all([
-          probeStreamWithReferer(rawM3u8, PLAY4U_REFERER, "hls"),
-          probeStreamWithReferer(rawM3u8, NO_REFERER, "hls"),
-        ]);
-        const probe = refProbe.ok ? refProbe : noRefProbe;
+        let probe: ProbeOutcome;
+        if (budget?.isEdge) {
+          probe = await probeStreamWithReferer(rawM3u8, PLAY4U_REFERER, "hls", budget);
+          if (!probe.ok && budget.remaining() > 2) {
+            probe = await probeStreamWithReferer(rawM3u8, NO_REFERER, "hls", budget);
+          }
+        } else {
+          const [refProbe, noRefProbe] = await Promise.all([
+            probeStreamWithReferer(rawM3u8, PLAY4U_REFERER, "hls", budget),
+            probeStreamWithReferer(rawM3u8, NO_REFERER, "hls", budget),
+          ]);
+          probe = refProbe.ok ? refProbe : noRefProbe;
+        }
         if (!probe.ok) return null;
 
         if (!resolvedVtt) {
@@ -1117,7 +1522,7 @@ async function resolvePlay4uSources(
           ? st.languages.map((l: any) => String(l?.name || l?.code || "").trim()).filter(Boolean)
           : [];
         const langText = langs.length > 1 ? "Multi-Audio" : langs[0] || "";
-        const label = langText ? `Dual Audio VIP • ${langText}` : "Dual Audio VIP • Adaptive";
+        const label = langText ? `Play • ${langText}` : "Play • Adaptive";
 
         return {
           id: `play4u-${idx}`,
@@ -1145,7 +1550,8 @@ const tmdbToImdbCache = new Map<string, { imdbId: string; timestamp: number }>()
 async function lookupImdbIdForTmdb(
   tmdbId: string,
   isTv: boolean,
-  tmdbApiKey: string
+  tmdbApiKey: string,
+  budget?: SubrequestBudget
 ): Promise<string> {
   if (!tmdbId || !/^\d+$/.test(tmdbId) || !tmdbApiKey) return "";
   const key = `${isTv ? "tv" : "movie"}:${tmdbId}`;
@@ -1157,7 +1563,8 @@ async function lookupImdbIdForTmdb(
     const extRes = await fetchWithTimeout(
       `https://api.themoviedb.org/3/${isTv ? "tv" : "movie"}/${encodeURIComponent(tmdbId)}/external_ids?api_key=${tmdbApiKey}`,
       {},
-      2500
+      2500,
+      budget
     );
     if (extRes.ok) {
       const extData: any = await extRes.json();
@@ -1179,8 +1586,14 @@ async function lookupImdbIdForTmdb(
 
 export async function handleCustomPlayerStreamResolve(
   url: URL,
-  tmdbApiKey = ""
+  tmdbApiKey = "",
+  options?: { edgeMode?: boolean }
 ): Promise<Response> {
+  const isEdge =
+    Boolean(options?.edgeMode) ||
+    typeof (globalThis as any).WebSocketPair !== "undefined";
+  const budget = new SubrequestBudget(isEdge, isEdge ? 42 : 250);
+
   const rawType = (url.searchParams.get("type") || "movie").toLowerCase();
   const isTv = rawType === "tv" || rawType === "series" || rawType === "shows" || rawType === "anime";
   let tmdbId = (url.searchParams.get("tmdbId") || url.searchParams.get("tmdb") || "").trim();
@@ -1199,7 +1612,8 @@ export async function handleCustomPlayerStreamResolve(
       const findRes = await fetchWithTimeout(
         `https://api.themoviedb.org/3/find/${encodeURIComponent(imdbId)}?api_key=${tmdbApiKey}&external_source=imdb_id`,
         {},
-        3000
+        3000,
+        budget
       );
       if (findRes.ok) {
         const findData: any = await findRes.json();
@@ -1224,21 +1638,28 @@ export async function handleCustomPlayerStreamResolve(
   }
 
   if (!imdbId && tmdbApiKey) {
-    imdbId = await lookupImdbIdForTmdb(tmdbId, isTv, tmdbApiKey);
+    imdbId = await lookupImdbIdForTmdb(tmdbId, isTv, tmdbApiKey, budget);
   }
 
-  // Kick off all providers in parallel; do not block fast HLS streams on slow cold-starting Render dynos
-  const nxshaPromise = resolveNxshaSources(tmdbId, isTv, season, episode, imdbId);
-  const nitroPromise = resolveNitroSources(tmdbId, isTv, season, episode);
+  // Kick off all providers in parallel; stay strictly under Cloudflare Free Plan's 50-subrequest limit in Edge mode
+  const nxshaPromise = resolveNxshaSources(tmdbId, isTv, season, episode, imdbId, budget);
+  const nitroPromise = resolveNitroSources(tmdbId, isTv, season, episode, budget);
   const play4uPromise = imdbId
-    ? resolvePlay4uSources(imdbId, isTv, season, episode)
+    ? resolvePlay4uSources(imdbId, isTv, season, episode, budget)
     : Promise.resolve({ sources: [] as ResolvedSource[], thumbnailsUrl: undefined });
-  const primaryPromise = resolvePrimarySources(tmdbId, isTv, season, episode);
-  const backupPromise = resolveBackupSources(tmdbId, isTv, season, episode);
+  const webNxshaExtraPromise = resolveWebNxshaExtraSources(tmdbId, isTv, season, episode, imdbId, budget);
+  const backupPromise = resolveBackupSources(tmdbId, isTv, season, episode, budget);
+  const primaryPromise = isEdge
+    ? Promise.resolve({ sources: [] as ResolvedSource[], thumbnailsUrl: undefined, error: undefined })
+    : resolvePrimarySources(tmdbId, isTv, season, episode, budget);
 
-  const [nxshaSources, nitroSources] = await Promise.all([nxshaPromise, nitroPromise]);
+  const [nxshaSources, webNxshaExtraSources, nitroSources] = await Promise.all([
+    nxshaPromise,
+    webNxshaExtraPromise,
+    nitroPromise,
+  ]);
   let play4uHit: { sources: ResolvedSource[]; thumbnailsUrl?: string } = { sources: [] };
-  if (nitroSources.length > 0 || nxshaSources.length > 0) {
+  if (nitroSources.length > 0 || nxshaSources.length > 0 || webNxshaExtraSources.length > 0) {
     const racedP4 = await Promise.race([
       play4uPromise,
       new Promise<{ sources: ResolvedSource[]; thumbnailsUrl?: string }>((resolve) =>
@@ -1252,9 +1673,11 @@ export async function handleCustomPlayerStreamResolve(
 
   const hasFastHls =
     nxshaSources.some((s) => s.streamType === "hls") ||
+    webNxshaExtraSources.some((s) => s.streamType === "hls") ||
     nitroSources.some((s) => s.streamType === "hls") ||
     play4uHit.sources.some((s) => s.streamType === "hls");
-  const hasFastSources = nxshaSources.length + nitroSources.length + play4uHit.sources.length > 0;
+  const hasFastSources =
+    nxshaSources.length + webNxshaExtraSources.length + nitroSources.length + play4uHit.sources.length > 0;
 
   let primaryHit: { sources: ResolvedSource[]; thumbnailsUrl?: string; error?: string } = { sources: [] };
   let backupHit: { sources: ResolvedSource[]; thumbnailsUrl?: string } = { sources: [] };
@@ -1271,11 +1694,15 @@ export async function handleCustomPlayerStreamResolve(
     }
   } else {
     [primaryHit, backupHit] = await slowResolvers;
+    if (isEdge && backupHit.sources.length === 0 && budget.remaining() > 2) {
+      primaryHit = await resolvePrimarySources(tmdbId, isTv, season, episode, budget);
+    }
   }
 
-  const nxshaHls = nxshaSources.filter((s) => s.streamType === "hls");
-  const nxshaMp4 = nxshaSources.filter((s) => s.streamType === "mp4" && !s.isHevc);
-  const nxshaHevc = nxshaSources.filter((s) => s.streamType === "mp4" && s.isHevc);
+  const allNxshaSources = [...nxshaSources, ...webNxshaExtraSources];
+  const nxshaHls = allNxshaSources.filter((s) => s.streamType === "hls");
+  const nxshaMp4 = allNxshaSources.filter((s) => s.streamType === "mp4" && !s.isHevc);
+  const nxshaHevc = allNxshaSources.filter((s) => s.streamType === "mp4" && s.isHevc);
 
   const nitroHls = nitroSources.filter((s) => s.streamType === "hls" && !s.isHevc);
   const nitroMp4 = nitroSources.filter((s) => s.streamType === "mp4" && !s.isHevc);
@@ -1498,12 +1925,18 @@ export async function handleCustomPlayerProxy(req: Request, url: URL): Promise<R
     const contentType = (upstreamRes.headers.get("content-type") || "application/octet-stream").toLowerCase();
     const pathnameLower = targetUrl.pathname.toLowerCase();
 
-    if (forceVtt || pathnameLower.endsWith(".srt")) {
+    if (forceVtt || pathnameLower.endsWith(".srt") || pathnameLower.endsWith(".vtt")) {
       const text = await upstreamRes.text();
-      if (!upstreamRes.ok) {
-        return new Response("Subtitle unavailable", { status: upstreamRes.status, headers: CORS_HEADERS });
+      if (!upstreamRes.ok || contentType.includes("text/html")) {
+        return new Response("Subtitle unavailable", {
+          status: upstreamRes.ok ? 404 : upstreamRes.status,
+          headers: CORS_HEADERS,
+        });
       }
       const vtt = srtToVtt(text);
+      if (!vtt) {
+        return new Response("Subtitle invalid", { status: 404, headers: CORS_HEADERS });
+      }
       return new Response(vtt, {
         status: 200,
         headers: {
@@ -1645,11 +2078,12 @@ export async function handleCustomPlayerProxy(req: Request, url: URL): Promise<R
           ? "video/mp2t"
           : upstreamRes.headers.get("content-type") || "application/octet-stream";
 
+        const isMediaChunkExt = /\.(ts|m4s|m4a|mp4|vtt|key|png|jpg|html|js|css|webp)(\?|$)/i.test(pathnameLower);
         const passHeaders: Record<string, string> = {
           "Content-Type": normalizedCt,
-          "Cache-Control": /\.(ts|m4s|m4a|mp4|vtt|key|png|jpg|html|js)(\?|$)/i.test(pathnameLower)
+          "Cache-Control": upstreamRes.ok && isMediaChunkExt
             ? "public, max-age=3600"
-            : "no-cache",
+            : "no-cache, no-store",
           ...CORS_HEADERS,
         };
         const contentLength = upstreamRes.headers.get("content-length");
@@ -1671,9 +2105,10 @@ export async function handleCustomPlayerProxy(req: Request, url: URL): Promise<R
         pathnameLower.endsWith(".png") && (contentType.includes("text/html") || contentType.includes("octet-stream"))
           ? "image/png"
           : upstreamRes.headers.get("content-type") || "application/octet-stream",
-      "Cache-Control": /\.(ts|m4s|m4a|mp4|vtt|key|png|webp)(\?|$)/i.test(pathnameLower)
-        ? "public, max-age=3600"
-        : "no-cache",
+      "Cache-Control":
+        upstreamRes.ok && /\.(ts|m4s|m4a|mp4|vtt|key|png|jpg|css|js|html|webp)(\?|$)/i.test(pathnameLower)
+          ? "public, max-age=3600"
+          : "no-cache, no-store",
       ...CORS_HEADERS,
     };
 
@@ -1700,13 +2135,81 @@ interface SubtitleTrackOut {
   url: string;
 }
 
+interface SubtitleCandidateTrack {
+  id: string;
+  srclang: string;
+  label: string;
+  rawUrl: string;
+  referer: string;
+  fallbackUrls?: Array<{ url: string; referer: string }>;
+  preVerified?: boolean;
+}
+
+const CUSTOM_SUBTITLES_TTL_MS = 30 * 60 * 1000;
+const customSubtitlesCache = new Map<string, { tracks: SubtitleTrackOut[]; timestamp: number }>();
+
+async function probeSubtitleUrl(
+  targetUrl: string,
+  referer: string,
+  budget?: SubrequestBudget
+): Promise<boolean> {
+  if (!isSafeExternalHttpUrl(targetUrl)) return false;
+  try {
+    const reqHeaders: Record<string, string> = {
+      "User-Agent": DEFAULT_UA,
+      Accept: "*/*",
+    };
+    if (referer && referer !== NO_REFERER) {
+      reqHeaders.Referer = referer;
+      try {
+        reqHeaders.Origin = new URL(referer).origin;
+      } catch {}
+    }
+    const res = await fetchWithTimeout(targetUrl, { headers: reqHeaders }, 2800, budget);
+    if (!res.ok) {
+      res.body?.cancel().catch(() => {});
+      return false;
+    }
+    const ct = (res.headers.get("content-type") || "").toLowerCase();
+    if (ct.includes("text/html")) {
+      res.body?.cancel().catch(() => {});
+      return false;
+    }
+    let sample = "";
+    if (res.body) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let totalBytes = 0;
+      while (totalBytes < 4096) {
+        const { value, done } = await reader.read();
+        if (done || !value) break;
+        totalBytes += value.byteLength;
+        sample += decoder.decode(value, { stream: true });
+        if (sample.includes("-->") || sample.includes("WEBVTT")) break;
+      }
+      sample += decoder.decode();
+      reader.cancel().catch(() => {});
+    } else {
+      sample = (await res.text()).slice(0, 4096);
+    }
+    const cleaned = sample.replace(/^\uFEFF/, "").trimStart();
+    if (!cleaned || /^(<!doctype|<html|<head|<body|<script)/i.test(cleaned)) {
+      return false;
+    }
+    return cleaned.startsWith("WEBVTT") || cleaned.includes("-->");
+  } catch {
+    return false;
+  }
+}
+
 async function fetchNxshaSubtitles(
   tmdbId: string,
   isTv: boolean,
   season: number,
-  episode: number
-): Promise<SubtitleTrackOut[]> {
-  const fetchWithKey = async (key: string): Promise<{ tracks: SubtitleTrackOut[]; decryptFailed: boolean }> => {
+  episode: number,
+  budget?: SubrequestBudget
+): Promise<SubtitleCandidateTrack[]> {
+  const fetchWithKey = async (key: string): Promise<{ tracks: SubtitleCandidateTrack[]; decryptFailed: boolean }> => {
     const q = encodeURIComponent(
       encryptNxshaPayload(
         {
@@ -1731,7 +2234,8 @@ async function fetchNxshaSubtitles(
           Accept: "application/json",
         },
       },
-      4000
+      4000,
+      budget
     );
     if (!res.ok) return { tracks: [], decryptFailed: false };
     const json: any = await res.json();
@@ -1741,8 +2245,14 @@ async function fetchNxshaSubtitles(
     const list: any[] = Array.isArray(decrypted?.subtitles) ? decrypted.subtitles : [];
     return {
       tracks: list
-        .filter((item) => item && typeof item.uri === "string" && isSafeExternalHttpUrl(item.uri))
-        .slice(0, 24)
+        .filter(
+          (item) =>
+            item &&
+            typeof item.uri === "string" &&
+            isSafeExternalHttpUrl(item.uri) &&
+            !/dl\.opensubtitles\.org/i.test(item.uri)
+        )
+        .slice(0, 20)
         .map((item, idx) => {
           const lang = String(item.language || "en").toLowerCase();
           const label = String(item.title || LANG_LABELS[lang] || lang.toUpperCase()).trim();
@@ -1750,7 +2260,8 @@ async function fetchNxshaSubtitles(
             id: `nx-sub-${lang}-${idx}`,
             srclang: lang.slice(0, 2),
             label,
-            url: toProxyUrl(String(item.uri).trim(), NO_REFERER, { vtt: true }),
+            rawUrl: String(item.uri).trim(),
+            referer: NO_REFERER,
           };
         }),
       decryptFailed: false,
@@ -1758,11 +2269,11 @@ async function fetchNxshaSubtitles(
   };
 
   try {
-    let key = await getNxshaPayloadKey();
+    let key = await getNxshaPayloadKey(false, budget);
     if (!key) return [];
     let out = await fetchWithKey(key);
     if (out.decryptFailed) {
-      const refreshed = await getNxshaPayloadKey(true);
+      const refreshed = await getNxshaPayloadKey(true, budget);
       if (refreshed && refreshed !== key) {
         key = refreshed;
         out = await fetchWithKey(key);
@@ -1774,55 +2285,13 @@ async function fetchNxshaSubtitles(
   }
 }
 
-async function fetchVdrkSubtitles(
-  tmdbId: string,
-  isTv: boolean,
-  season: number,
-  episode: number
-): Promise<SubtitleTrackOut[]> {
-  try {
-    const endpoint = isTv
-      ? `https://sub.vdrk.site/v1/tv/${encodeURIComponent(tmdbId)}/${season}/${episode}`
-      : `https://sub.vdrk.site/v1/movie/${encodeURIComponent(tmdbId)}`;
-    const res = await fetchWithTimeout(
-      endpoint,
-      { headers: { "User-Agent": DEFAULT_UA, Accept: "application/json" } },
-      3200
-    );
-    if (!res.ok) return [];
-    const list: any = await res.json();
-    if (!Array.isArray(list)) return [];
-    return list
-      .filter((item) => item && typeof item.file === "string" && isSafeExternalHttpUrl(item.file.trim()))
-      .slice(0, 30)
-      .map((item, idx) => {
-        const rawLabel = String(item.label || "Subtitle").trim();
-        const lower = rawLabel.toLowerCase();
-        const srclang =
-          lower.startsWith("hindi") ? "hi" :
-          lower.startsWith("eng") ? "en" :
-          lower.startsWith("arab") ? "ar" :
-          lower.startsWith("span") ? "es" :
-          lower.startsWith("fren") ? "fr" :
-          lower.slice(0, 2) || "en";
-        return {
-          id: `vdrk-sub-${srclang}-${idx}`,
-          srclang,
-          label: rawLabel,
-          url: toProxyUrl(item.file.trim(), NO_REFERER, { vtt: true }),
-        };
-      });
-  } catch {
-    return [];
-  }
-}
-
 async function fetchVidySubtitles(
   imdbId: string,
   isTv: boolean,
   season: number,
-  episode: number
-): Promise<SubtitleTrackOut[]> {
+  episode: number,
+  budget?: SubrequestBudget
+): Promise<SubtitleCandidateTrack[]> {
   if (!imdbId || !/^tt\d+$/i.test(imdbId)) return [];
   try {
     const endpoint = isTv
@@ -1831,24 +2300,75 @@ async function fetchVidySubtitles(
     const res = await fetchWithTimeout(
       endpoint,
       { headers: { "User-Agent": DEFAULT_UA, Referer: NITRO_REFERER, Accept: "application/json" } },
-      3200
+      3500,
+      budget
     );
     if (!res.ok) return [];
     const list: any = await res.json();
     if (!Array.isArray(list)) return [];
-    return list
-      .filter((item) => item && typeof item.url === "string" && isSafeExternalHttpUrl(item.url.trim()))
-      .slice(0, 24)
-      .map((item, idx) => {
-        const lang = String(item.language || "en").toLowerCase().slice(0, 2);
-        const label = String(item.display || LANG_LABELS[lang] || lang.toUpperCase()).trim();
-        return {
-          id: `vidy-sub-${lang}-${idx}`,
-          srclang: lang,
-          label,
-          url: toProxyUrl(item.url.trim(), NO_REFERER, { vtt: true }),
-        };
-      });
+
+    const valid = list.filter(
+      (item) =>
+        item &&
+        typeof item.url === "string" &&
+        isSafeExternalHttpUrl(item.url.trim()) &&
+        !["sub", "idx"].includes(String(item.format || "").toLowerCase())
+    );
+    if (valid.length === 0) return [];
+
+    const scoreItem = (item: any) => {
+      const fmt = String(item?.format || "").toLowerCase();
+      const fmtBonus =
+        fmt === "vtt" ? 600000 : fmt === "srt" ? 500000 : fmt === "ssa" || fmt === "ass" ? 50000 : 0;
+      const trusted = item?.isTrusted ? 1000000 : 0;
+      const nonHi = item?.isHearingImpaired ? 0 : 100000;
+      const dl = Math.min(99999, Number(item?.downloadCount || 0));
+      return fmtBonus + trusted + nonHi + dl;
+    };
+
+    const byLang = new Map<string, any[]>();
+    for (const item of valid) {
+      const code = String(item.language || "en").toLowerCase().trim() || "en";
+      const group = byLang.get(code) || [];
+      group.push(item);
+      byLang.set(code, group);
+    }
+
+    const priorityLangs = ["en", "hi", "es", "fr", "ar", "de", "pt", "ta", "te", "ml", "ja", "ko", "zh"];
+    const sortedEntries = [...byLang.entries()].sort(([a], [b]) => {
+      const ia = priorityLangs.indexOf(a.slice(0, 2));
+      const ib = priorityLangs.indexOf(b.slice(0, 2));
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    });
+
+    const maxLangs = budget?.isEdge ? 22 : 28;
+    return sortedEntries.slice(0, maxLangs).map(([code, items], idx) => {
+      const sorted = [...items].sort((a, b) => scoreItem(b) - scoreItem(a));
+      const primary = sorted[0];
+      const srclang = code.slice(0, 2);
+      const label = String(primary.display || LANG_LABELS[code] || LANG_LABELS[srclang] || code.toUpperCase()).trim();
+      const seenUrls = new Set<string>([primary.url.trim()]);
+      const fallbackUrls: Array<{ url: string; referer: string }> = [];
+      for (const alt of sorted.slice(1)) {
+        const altUrl = alt.url.trim();
+        if (!seenUrls.has(altUrl)) {
+          seenUrls.add(altUrl);
+          fallbackUrls.push({ url: altUrl, referer: NO_REFERER });
+        }
+        if (fallbackUrls.length >= 2) break;
+      }
+      return {
+        id: `vidy-sub-${srclang}-${idx}`,
+        srclang,
+        label,
+        rawUrl: primary.url.trim(),
+        referer: NO_REFERER,
+        fallbackUrls,
+      };
+    });
   } catch {
     return [];
   }
@@ -1858,15 +2378,17 @@ async function fetchVidoutCdnSubtitles(
   tmdbId: string,
   isTv: boolean,
   season: number,
-  episode: number
-): Promise<SubtitleTrackOut[]> {
+  episode: number,
+  budget?: SubrequestBudget
+): Promise<SubtitleCandidateTrack[]> {
   try {
     let streamUrl = "";
     if (isTv) {
       const seasonRes = await fetchWithTimeout(
         `${GITHUB_SUB_RAW}/hls/tv/${encodeURIComponent(tmdbId)}/S${season}.json`,
         { headers: { "User-Agent": DEFAULT_UA } },
-        2500
+        2500,
+        budget
       );
       if (!seasonRes.ok) return [];
       const map: any = await seasonRes.json();
@@ -1875,7 +2397,8 @@ async function fetchVidoutCdnSubtitles(
       const movieRes = await fetchWithTimeout(
         `${GITHUB_SUB_RAW}/hls/movie/${encodeURIComponent(tmdbId)}`,
         { headers: { "User-Agent": DEFAULT_UA } },
-        2500
+        2500,
+        budget
       );
       if (!movieRes.ok) return [];
       streamUrl = (await movieRes.text()).trim();
@@ -1922,32 +2445,29 @@ async function fetchVidoutCdnSubtitles(
     const found = await Promise.all(
       candidates.map(async (c, idx) => {
         if (!isSafeExternalHttpUrl(c.url)) return null;
-        try {
-          const r = await fetchWithTimeout(c.url, { headers: { "User-Agent": DEFAULT_UA, Referer: NITRO_REFERER } }, 2000);
-          if (!r.ok) {
-            r.body?.cancel().catch(() => {});
-            return null;
-          }
-          const sample = (await r.text()).slice(0, 32);
-          if (!sample.includes("WEBVTT")) return null;
-          return {
-            id: `vcdn-sub-${c.code}-${idx}`,
-            srclang: c.code,
-            label: c.label,
-            url: toProxyUrl(c.url, NITRO_REFERER, { vtt: true }),
-          } as SubtitleTrackOut;
-        } catch {
-          return null;
-        }
+        const ok = await probeSubtitleUrl(c.url, NITRO_REFERER, budget);
+        if (!ok) return null;
+        return {
+          id: `vcdn-sub-${c.code}-${idx}`,
+          srclang: c.code,
+          label: c.label,
+          rawUrl: c.url,
+          referer: NITRO_REFERER,
+          preVerified: true,
+        } as SubtitleCandidateTrack;
       })
     );
-    return found.filter((x): x is SubtitleTrackOut => Boolean(x));
+    return found.filter((x): x is SubtitleCandidateTrack => Boolean(x));
   } catch {
     return [];
   }
 }
 
-export async function handleCustomPlayerSubtitles(url: URL, tmdbApiKey = ""): Promise<Response> {
+export async function handleCustomPlayerSubtitles(
+  url: URL,
+  tmdbApiKey = "",
+  options?: { edgeMode?: boolean }
+): Promise<Response> {
   const rawType = (url.searchParams.get("type") || "movie").toLowerCase();
   const isTv = rawType === "tv" || rawType === "series" || rawType === "shows";
   const tmdbId = (url.searchParams.get("tmdbId") || url.searchParams.get("tmdb") || "").trim();
@@ -1959,12 +2479,22 @@ export async function handleCustomPlayerSubtitles(url: URL, tmdbApiKey = ""): Pr
     return jsonRes({ tracks: [] }, 200, "public, max-age=300");
   }
 
+  const cacheKey = `${isTv ? "tv" : "movie"}:${tmdbId}:${season}:${episode}:${imdbId}`;
+  const cached = customSubtitlesCache.get(cacheKey);
+  if (cached && Date.now() - cached.timestamp < CUSTOM_SUBTITLES_TTL_MS) {
+    return jsonRes({ tracks: cached.tracks }, 200, "public, max-age=1800");
+  }
+
+  const isEdgeRuntime =
+    Boolean(options?.edgeMode) || typeof (globalThis as any).WebSocketPair !== "undefined";
+  const budget = new SubrequestBudget(isEdgeRuntime, isEdgeRuntime ? 42 : 140);
+
   if (!imdbId && tmdbApiKey) {
     try {
       const extUrl = isTv
         ? `https://api.themoviedb.org/3/tv/${encodeURIComponent(tmdbId)}/external_ids?api_key=${tmdbApiKey}`
         : `https://api.themoviedb.org/3/movie/${encodeURIComponent(tmdbId)}/external_ids?api_key=${tmdbApiKey}`;
-      const extRes = await fetchWithTimeout(extUrl, {}, 2500);
+      const extRes = await fetchWithTimeout(extUrl, {}, 2500, budget);
       if (extRes.ok) {
         const extData: any = await extRes.json();
         if (typeof extData?.imdb_id === "string" && extData.imdb_id.startsWith("tt")) {
@@ -1974,13 +2504,13 @@ export async function handleCustomPlayerSubtitles(url: URL, tmdbApiKey = ""): Pr
     } catch {}
   }
 
-  const fetchGithubSubs = async (): Promise<SubtitleTrackOut[]> => {
+  const fetchGithubSubs = async (): Promise<SubtitleCandidateTrack[]> => {
     try {
       const jsonUrl = isTv
         ? `${GITHUB_SUB_RAW}/sub/tv/${encodeURIComponent(tmdbId)}/${season}/${episode}/subtitles.json`
         : `${GITHUB_SUB_RAW}/sub/movie/${encodeURIComponent(tmdbId)}/subtitles.json`;
 
-      const res = await fetchWithTimeout(jsonUrl, { headers: { "User-Agent": DEFAULT_UA } }, 3200);
+      const res = await fetchWithTimeout(jsonUrl, { headers: { "User-Agent": DEFAULT_UA } }, 3200, budget);
       if (!res.ok) return [];
 
       const data: any = await res.json();
@@ -1993,7 +2523,8 @@ export async function handleCustomPlayerSubtitles(url: URL, tmdbApiKey = ""): Pr
             id: `ext-${code}`,
             srclang: code.slice(0, 2),
             label: LANG_LABELS[code] || lang.toUpperCase(),
-            url: toProxyUrl(subUrl as string, "https://player.moonflix.website/", { vtt: true }),
+            rawUrl: String(subUrl).trim(),
+            referer: "https://player.moonflix.website/",
           };
         });
     } catch {
@@ -2001,22 +2532,90 @@ export async function handleCustomPlayerSubtitles(url: URL, tmdbApiKey = ""): Pr
     }
   };
 
-  const [githubTracks, nxshaTracks, vidoutCdnTracks, vidyTracks, vdrkTracks] = await Promise.all([
+  const [githubTracks, vidoutCdnTracks, vidyTracks, nxshaTracks] = await Promise.all([
     fetchGithubSubs(),
-    fetchNxshaSubtitles(tmdbId, isTv, season, episode),
-    fetchVidoutCdnSubtitles(tmdbId, isTv, season, episode),
-    fetchVidySubtitles(imdbId, isTv, season, episode),
-    fetchVdrkSubtitles(tmdbId, isTv, season, episode),
+    fetchVidoutCdnSubtitles(tmdbId, isTv, season, episode, budget),
+    fetchVidySubtitles(imdbId, isTv, season, episode, budget),
+    fetchNxshaSubtitles(tmdbId, isTv, season, episode, budget),
   ]);
 
-  const merged: SubtitleTrackOut[] = [];
-  const seenLabels = new Set<string>();
-  for (const track of [...githubTracks, ...nxshaTracks, ...vidoutCdnTracks, ...vidyTracks, ...vdrkTracks]) {
+  // Group all candidate URLs by subtitle label so if primary URL fails, we automatically probe its backup URLs
+  const grouped = new Map<string, SubtitleCandidateTrack>();
+  for (const track of [...githubTracks, ...vidoutCdnTracks, ...vidyTracks, ...nxshaTracks]) {
     const norm = track.label.toLowerCase();
-    if (seenLabels.has(norm)) continue;
-    seenLabels.add(norm);
-    merged.push(track);
+    const existing = grouped.get(norm);
+    if (!existing) {
+      grouped.set(norm, {
+        ...track,
+        fallbackUrls: [...(track.fallbackUrls || [])],
+      });
+    } else {
+      const extras = [
+        { url: track.rawUrl, referer: track.referer },
+        ...(track.fallbackUrls || []),
+      ];
+      const existingFallbacks = existing.fallbackUrls || [];
+      for (const ex of extras) {
+        if (
+          ex.url !== existing.rawUrl &&
+          !existingFallbacks.some((f) => f.url === ex.url)
+        ) {
+          existingFallbacks.push(ex);
+        }
+      }
+      existing.fallbackUrls = existingFallbacks;
+      if (track.preVerified) {
+        existing.rawUrl = track.rawUrl;
+        existing.referer = track.referer;
+        existing.preVerified = true;
+      }
+    }
   }
 
-  return jsonRes({ tracks: merged }, 200, "public, max-age=1800");
+  const candidates = [...grouped.values()].slice(0, isEdgeRuntime ? 24 : 30);
+
+  // Verify every candidate track live so ONLY actually working, cue-bearing subtitles appear in the menu
+  const verifiedTracks = (
+    await Promise.all(
+      candidates.map(async (candidate): Promise<SubtitleTrackOut | null> => {
+        if (candidate.preVerified) {
+          return {
+            id: candidate.id,
+            srclang: candidate.srclang,
+            label: candidate.label,
+            url: toProxyUrl(candidate.rawUrl, candidate.referer, { vtt: true }),
+          };
+        }
+
+        const attempts = [
+          { url: candidate.rawUrl, referer: candidate.referer },
+          ...(candidate.fallbackUrls || []).slice(0, 2),
+        ];
+
+        for (const attempt of attempts) {
+          if (budget.remaining() <= 0) break;
+          const ok = await probeSubtitleUrl(attempt.url, attempt.referer, budget);
+          if (ok) {
+            return {
+              id: candidate.id,
+              srclang: candidate.srclang,
+              label: candidate.label,
+              url: toProxyUrl(attempt.url, attempt.referer, { vtt: true }),
+            };
+          }
+        }
+        return null;
+      })
+    )
+  ).filter((t): t is SubtitleTrackOut => Boolean(t));
+
+  if (verifiedTracks.length > 0 || imdbId) {
+    if (customSubtitlesCache.size > 200) {
+      const oldestKey = customSubtitlesCache.keys().next().value;
+      if (oldestKey) customSubtitlesCache.delete(oldestKey);
+    }
+    customSubtitlesCache.set(cacheKey, { tracks: verifiedTracks, timestamp: Date.now() });
+  }
+
+  return jsonRes({ tracks: verifiedTracks }, 200, "public, max-age=1800");
 }

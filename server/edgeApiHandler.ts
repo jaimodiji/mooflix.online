@@ -1454,13 +1454,13 @@ export async function handleEdgeRequest(req: Request, env: EdgeEnv = {}): Promis
     return handlePlayerResolve(url, env);
   }
   if (path === "/api/custom-player/stream") {
-    return handleCustomPlayerStreamResolve(url, env.TMDB_API_KEY || FALLBACK_TMDB_KEY);
+    return handleCustomPlayerStreamResolve(url, env.TMDB_API_KEY || FALLBACK_TMDB_KEY, { edgeMode: true });
   }
   if (path === "/api/custom-player/proxy") {
     return handleCustomPlayerProxy(req, url);
   }
   if (path === "/api/custom-player/subtitles") {
-    return handleCustomPlayerSubtitles(url, env.TMDB_API_KEY || FALLBACK_TMDB_KEY);
+    return handleCustomPlayerSubtitles(url, env.TMDB_API_KEY || FALLBACK_TMDB_KEY, { edgeMode: true });
   }
   if (path === "/api/player/proxy") {
     return handlePlayerProxy(req, url);
