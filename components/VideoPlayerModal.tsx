@@ -149,14 +149,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   const isTv = activeItem.type === 'tv' || activeItem.type === 'series' || activeItem.type === 'anime';
 
-  const triggerSwitchNotice = useCallback((msg: string) => {
-    setSwitchNotice(msg);
-    if (switchNoticeTimerRef.current) window.clearTimeout(switchNoticeTimerRef.current);
-    switchNoticeTimerRef.current = window.setTimeout(() => {
-      if (isMountedRef.current) setSwitchNotice(null);
-    }, 3600);
-  }, []);
-
   const failoverFromServer = useCallback(
     async (failedServer: ServerKey, fallbackError?: string) => {
       if (!isMountedRef.current || currentServerRef.current !== failedServer) return;
@@ -165,26 +157,18 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
       try {
         failedServersRef.current.add(failedServer);
-        const nextCandidate = SERVERS.find((s) => !failedServersRef.current.has(s.id));
-        if (nextCandidate) {
-          setServerError(null);
-          setLoading(true);
-          setSeason(syncedPositionRef.current.season);
-          setEpisode(syncedPositionRef.current.episode);
-          setCurrentServer(nextCandidate.id);
-          setIframeKey((k) => k + 1);
-          triggerSwitchNotice(`Switched to ${nextCandidate.name}`);
-          return;
-        }
         setLoading(false);
-        setServerError(
-          fallbackError || 'Stream is temporarily busy for this title. Please retry or pick another server.'
-        );
+        // Auto-switch is turned OFF: always stay on the user's selected server (Custom Player on Server 1).
+        if (failedServer !== '1') {
+          setServerError(
+            fallbackError || 'Stream is temporarily busy on this server. Please retry or switch manually.'
+          );
+        }
       } finally {
         failoverBusyRef.current = false;
       }
     },
-    [triggerSwitchNotice]
+    []
   );
 
   // Mark player active state while video modal is open

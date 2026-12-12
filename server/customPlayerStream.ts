@@ -127,6 +127,7 @@ class SubrequestBudget {
   readonly limit: number;
   readonly isEdge: boolean;
   readonly probeMemo = new Map<string, Promise<ProbeOutcome>>();
+  readonly fallbackCandidates: ResolvedSource[] = [];
 
   constructor(isEdge: boolean, limit?: number) {
     this.isEdge = isEdge;
@@ -536,10 +537,16 @@ function sourceLanguagePriority(src: ResolvedSource): number {
   if (id.startsWith("nx-nitro")) return 9;
   if (/\bnitro\b/i.test(label) && !id.includes("orion")) return 8;
   if (id.startsWith("play4u")) {
-    return /\b(hindi|hin|multi|dual)\b/i.test(label) ? 7 : 6;
+    return /\b(hindi|hin|multi|dual)\b/i.test(label) ? 8 : 7;
   }
+  if (id.startsWith("nx-castle")) {
+    return /\b(hindi|hin)\b/i.test(label) ? 6 : 4;
+  }
+  if (id.startsWith("nx-watchout")) return 5;
+  if (id.startsWith("nx-purstream")) return 4;
+  if (id.startsWith("nx-k4khdhub")) return -2;
   if (/\b(hindi|hin)\b|हिन्दी|हिंदी/i.test(label)) return 4;
-  if (/\b(multi|dual)\b/i.test(label) || id.startsWith("nx-icemango") || id.startsWith("nitro-")) {
+  if (/\b(multi|dual)\b/i.test(label) || id.startsWith("nitro-")) {
     return 3;
   }
   if (/\b(english|eng|original)\b/i.test(label) || id.startsWith("fast-hd") || id.startsWith("backup-hd")) {
@@ -680,16 +687,15 @@ async function resolveNxshaSources(
 
   const allProviders: Array<{ scraper: string; preferRef: string; fallbackRef: string; maxPick: number }> = [
     { scraper: "nitro", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 2 : 3 },
-    { scraper: "icemango", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
     { scraper: "purstream", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
     { scraper: "castle", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 2 : 4 },
-    { scraper: "mahalala", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 3 },
-    { scraper: "streamflix", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
-    { scraper: "hdhub4u", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 3 },
     { scraper: "watchout", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "mahalala", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 3 },
+    { scraper: "streamflix", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "hdhub4u", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 3 },
     { scraper: "vixolity", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
     { scraper: "ophim", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
-    { scraper: "k4khdhub", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 3 },
+    { scraper: "k4khdhub", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
   ];
   const providers = budget?.isEdge ? allProviders.slice(0, 7) : allProviders;
 
@@ -765,17 +771,42 @@ async function resolveNxshaSources(
 
     const probed = await Promise.all(
       ordered.map(async (item, idx) => {
-        if (budget && budget.remaining() < 1) return null;
         const rawUrl = item.url.trim();
         const kind = detectStreamType(rawUrl, item.type);
+        const pushFallback = (refToUse: string) => {
+          if (!budget || budget.fallbackCandidates.length >= 6) return;
+          if (budget.fallbackCandidates.some((f) => f.url.includes(encodeURIComponent(rawUrl)) || f.url === rawUrl)) return;
+          const label = formatNxshaLabel(cfg.scraper, item.label, item.quality);
+          budget.fallbackCandidates.push({
+            id: `nx-fb-${cfg.scraper}-${idx}`,
+            label,
+            quality: String(item.quality || item.label || "HD")
+              .replace(/\s*-\s*\[NX\]/gi, "")
+              .replace(/\b(nxsha|play4u)\b/gi, "")
+              .trim() || "HD",
+            streamType: kind,
+            isHevc: isHevcMp4Url(rawUrl),
+            url: toProxyUrl(rawUrl, refToUse),
+          });
+        };
+        if (budget && budget.remaining() < 1) {
+          pushFallback(cfg.preferRef);
+          return null;
+        }
         let probe = await probeStreamWithReferer(rawUrl, cfg.preferRef, item.type, budget);
         if (!probe.ok && cfg.fallbackRef !== cfg.preferRef && (!budget?.isEdge || budget.remaining() > 2)) {
           probe = await probeStreamWithReferer(rawUrl, cfg.fallbackRef, item.type, budget);
         }
-        if (!probe.ok) return null;
+        if (!probe.ok) {
+          // Keep real Server 3 (nxsha) links if server probe only failed due to timeout/403/budget (not 404/410)
+          if (probe.status !== 404 && probe.status !== 410) {
+            pushFallback(probe.referer || cfg.preferRef);
+          }
+          return null;
+        }
 
         const label = formatNxshaLabel(cfg.scraper, item.label, item.quality);
-        const canDirectMp4 = kind === "mp4" && (probe.allowDirectCors || probe.referer === NO_REFERER);
+        const canDirectMp4 = kind === "mp4" && probe.referer === NO_REFERER;
         const canDirectHls = kind === "hls" && probe.allowDirectCors && probe.referer === NO_REFERER;
         const finalUrl =
           canDirectMp4 || canDirectHls ? rawUrl : toProxyUrl(rawUrl, probe.referer);
@@ -1033,7 +1064,7 @@ async function resolveWebNxshaExtraSources(
         if (!probe.ok) return null;
 
         const label = formatNxshaLabel(cfg.scraper, item.label, item.quality);
-        const canDirectMp4 = kind === "mp4" && (probe.allowDirectCors || probe.referer === NO_REFERER);
+        const canDirectMp4 = kind === "mp4" && probe.referer === NO_REFERER;
         const canDirectHls = kind === "hls" && probe.allowDirectCors && probe.referer === NO_REFERER;
         const finalUrl =
           canDirectMp4 || canDirectHls ? rawUrl : toProxyUrl(rawUrl, probe.referer);
@@ -1092,8 +1123,7 @@ async function probeNitroCandidate(
   }
 
   const makeSource = (url: string, kind: "hls" | "mp4", outcome: ProbeOutcome): ResolvedSource => {
-    const canDirectMp4 =
-      kind === "mp4" && (outcome.allowDirectCors || outcome.referer === NO_REFERER);
+    const canDirectMp4 = kind === "mp4" && outcome.referer === NO_REFERER;
     const finalUrl = canDirectMp4 ? url : toProxyUrl(url, outcome.referer);
     return {
       id,
@@ -1469,7 +1499,7 @@ async function resolvePlay4uSources(
       5000,
       budget
     );
-    if (!res.ok && (!budget?.isEdge || budget.remaining() > 14)) {
+    if (!res.ok && (!budget?.isEdge || budget.remaining() > 4)) {
       res = await fetchWithTimeout(
         pageUrl,
         {
@@ -1507,9 +1537,27 @@ async function resolvePlay4uSources(
     const candidates = rawStreams.slice(0, budget?.isEdge ? 2 : 4);
     const settled = await Promise.all(
       candidates.map(async (st, idx) => {
-        if (budget && budget.remaining() < 1) return null;
         const rawM3u8 = unsealPlay4uValue(st?.m3u8_url || st?.hls || st?.stream_url || st?.url || "", sealKey);
         if (!rawM3u8 || !isSafeExternalHttpUrl(rawM3u8)) return null;
+        const langs: string[] = Array.isArray(st?.languages)
+          ? st.languages.map((l: any) => String(l?.name || l?.code || "").trim()).filter(Boolean)
+          : [];
+        const langText = langs.length > 1 ? "Multi-Audio" : langs[0] || "";
+        const label = langText ? `Play • ${langText}` : "Play • Adaptive";
+        const pushPlay4uFallback = (refToUse: string) => {
+          if (!budget || budget.fallbackCandidates.length >= 6) return;
+          budget.fallbackCandidates.unshift({
+            id: `play4u-fb-${idx}`,
+            label,
+            quality: "1080p",
+            streamType: "hls",
+            url: toProxyUrl(rawM3u8, refToUse),
+          });
+        };
+        if (budget && budget.remaining() < 1) {
+          pushPlay4uFallback(PLAY4U_REFERER);
+          return null;
+        }
         let probe: ProbeOutcome;
         if (budget?.isEdge) {
           probe = await probeStreamWithReferer(rawM3u8, PLAY4U_REFERER, "hls", budget);
@@ -1523,7 +1571,12 @@ async function resolvePlay4uSources(
           ]);
           probe = refProbe.ok ? refProbe : noRefProbe;
         }
-        if (!probe.ok) return null;
+        if (!probe.ok) {
+          if (probe.status !== 404 && probe.status !== 410) {
+            pushPlay4uFallback(probe.referer || PLAY4U_REFERER);
+          }
+          return null;
+        }
 
         if (!resolvedVtt) {
           const vttRaw = unsealPlay4uValue(st?.thumbs_vtt_url || st?.thumbs_url || item.thumbs_url || "", sealKey);
@@ -1531,12 +1584,6 @@ async function resolvePlay4uSources(
             resolvedVtt = toProxyUrl(vttRaw, probe.referer, { vtt: true });
           }
         }
-
-        const langs: string[] = Array.isArray(st?.languages)
-          ? st.languages.map((l: any) => String(l?.name || l?.code || "").trim()).filter(Boolean)
-          : [];
-        const langText = langs.length > 1 ? "Multi-Audio" : langs[0] || "";
-        const label = langText ? `Play • ${langText}` : "Play • Adaptive";
 
         return {
           id: `play4u-${idx}`,
@@ -1816,6 +1863,30 @@ export async function handleCustomPlayerStreamResolve(
     return jsonRes(staleEntry.payload, 200, "public, max-age=30, s-maxage=60, stale-while-revalidate=300");
   }
 
+  // Fallback to real unprobed Server 2 (play4u) & Server 3 (nxsha) links if server probes timed out/hit limits
+  if (budget.fallbackCandidates.length > 0) {
+    const fbSeen = new Set<string>();
+    const fbCleaned = budget.fallbackCandidates
+      .filter((item) => {
+        if (fbSeen.has(item.url)) return false;
+        fbSeen.add(item.url);
+        return true;
+      })
+      .map(({ isHevc: _omit, ...rest }) => rest);
+    if (fbCleaned.length > 0) {
+      const fbPayload = {
+        available: true,
+        provider: fbCleaned[0].id?.startsWith("play4u") ? "dual-audio" : "fast-mirror",
+        resolvedTmdbId: tmdbId,
+        streamUrl: fbCleaned[0].url,
+        sources: fbCleaned,
+        thumbnailsUrl: primaryHit.thumbnailsUrl || backupHit.thumbnailsUrl || play4uHit.thumbnailsUrl,
+      };
+      finishFlight(fbPayload);
+      return jsonRes(fbPayload, 200, "public, max-age=30, s-maxage=60");
+    }
+  }
+
   const missPayload = {
     available: false,
     resolvedTmdbId: tmdbId,
@@ -1850,6 +1921,14 @@ async function canFetchSegmentDirectly(sampleSegmentUrl: string): Promise<boolea
   } catch {
     return false;
   }
+  // Known Referer-protected hosts always require proxy — skip wasted probe
+  if (
+    host === "uprising.best" ||
+    host.endsWith(".uprising.best") ||
+    host === "catflix.alessiorizzo0127.workers.dev"
+  ) {
+    return false;
+  }
   const cached = directCorsSegmentHostCache.get(host);
   if (cached) {
     const ttl = cached.allowed ? DIRECT_SEG_ALLOW_TTL_MS : DIRECT_SEG_DENY_TTL_MS;
@@ -1871,7 +1950,7 @@ async function canFetchSegmentDirectly(sampleSegmentUrl: string): Promise<boolea
         },
         redirect: "follow",
       },
-      4500
+      2500
     );
     const finalUrl = res.url || sampleSegmentUrl;
     const acao = (res.headers.get("access-control-allow-origin") || "").trim();
@@ -1937,21 +2016,21 @@ async function fetchWithValidatedRedirects(
 async function fetchUpstreamWithRetry(
   targetRaw: string,
   reqHeaders: Record<string, string>,
-  timeoutMs = 15000
+  timeoutMs = 8500
 ): Promise<{ res: Response; finalUrl: string }> {
-  const retryStatuses = new Set([429, 500, 502, 503, 504]);
+  const retryStatuses = new Set([429, 500, 502, 503]);
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const result = await fetchWithValidatedRedirects(targetRaw, reqHeaders, timeoutMs);
       if (attempt === 0 && retryStatuses.has(result.res.status)) {
         result.res.body?.cancel().catch(() => {});
-        await new Promise((resolve) => setTimeout(resolve, 350));
+        await new Promise((resolve) => setTimeout(resolve, 250));
         continue;
       }
       return result;
     } catch (err) {
       if (attempt === 1) throw err;
-      await new Promise((resolve) => setTimeout(resolve, 350));
+      await new Promise((resolve) => setTimeout(resolve, 250));
     }
   }
   throw new Error("Upstream fetch exhausted");
@@ -1984,7 +2063,7 @@ export async function handleCustomPlayerProxy(req: Request, url: URL): Promise<R
     const { res: upstreamRes, finalUrl: resolvedFinalUrl } = await fetchUpstreamWithRetry(
       targetRaw,
       reqHeaders,
-      15000
+      8500
     );
 
     if (!isSafeExternalHttpUrl(resolvedFinalUrl)) {
@@ -2092,22 +2171,62 @@ export async function handleCustomPlayerProxy(req: Request, url: URL): Promise<R
         !contentType.startsWith("audio/") &&
         !pathnameLower.endsWith(".ts") &&
         !pathnameLower.endsWith(".mp4") &&
-        !pathnameLower.endsWith(".vtt") &&
-        !pathnameLower.endsWith(".png") &&
-        !pathnameLower.endsWith(".webp"));
+        !pathnameLower.endsWith(".vtt"));
 
     if (looksLikeHlsExt && upstreamRes.ok) {
+      if (upstreamRes.status === 206 && reqHeaders.Range) {
+        upstreamRes.body?.cancel().catch(() => {});
+        const fullHeaders = { ...reqHeaders };
+        delete fullHeaders.Range;
+        const fullFetch = await fetchUpstreamWithRetry(targetRaw, fullHeaders, 8500);
+        if (fullFetch.res.ok && isSafeExternalHttpUrl(fullFetch.finalUrl)) {
+          const fullText = await fullFetch.res.text();
+          return rewritePlaylistResponse(fullText, fullFetch.finalUrl, 200);
+        }
+        fullFetch.res.body?.cancel().catch(() => {});
+      }
       const playlistText = await upstreamRes.text();
       return rewritePlaylistResponse(playlistText, resolvedFinalUrl, upstreamRes.status);
     }
 
     if (maybeDisguisedPlaylist && upstreamRes.body) {
       const reader = upstreamRes.body.getReader();
-      const firstRead = await reader.read();
-      const firstChunk = firstRead.value;
+      let firstRead = await reader.read();
+      let firstChunk = firstRead.value;
+      // Ensure we have enough leading bytes to reliably detect #EXTM3U and 188-byte MPEG-TS sync
+      if (firstChunk && firstChunk.length > 0 && firstChunk.length < 189 && !firstRead.done) {
+        const extraChunks: Uint8Array[] = [firstChunk];
+        let totalInit = firstChunk.length;
+        while (totalInit < 189 && !firstRead.done) {
+          firstRead = await reader.read();
+          if (firstRead.value && firstRead.value.length > 0) {
+            extraChunks.push(firstRead.value);
+            totalInit += firstRead.value.length;
+          }
+        }
+        const combinedInit = new Uint8Array(totalInit);
+        let initOff = 0;
+        for (const c of extraChunks) {
+          combinedInit.set(c, initOff);
+          initOff += c.byteLength;
+        }
+        firstChunk = combinedInit;
+      }
       if (firstChunk && firstChunk.length > 0) {
         const sampleText = new TextDecoder().decode(firstChunk.subarray(0, 64)).trimStart();
         if (sampleText.startsWith("#EXTM3U")) {
+          // Never return a truncated 206 byte-range slice for a disguised playlist
+          if (upstreamRes.status === 206 && reqHeaders.Range) {
+            reader.cancel().catch(() => {});
+            const fullHeaders = { ...reqHeaders };
+            delete fullHeaders.Range;
+            const fullFetch = await fetchUpstreamWithRetry(targetRaw, fullHeaders, 8500);
+            if (fullFetch.res.ok && isSafeExternalHttpUrl(fullFetch.finalUrl)) {
+              const fullText = await fullFetch.res.text();
+              return rewritePlaylistResponse(fullText, fullFetch.finalUrl, 200);
+            }
+            fullFetch.res.body?.cancel().catch(() => {});
+          }
           const chunks: Uint8Array[] = [firstChunk];
           let done = firstRead.done;
           while (!done) {
@@ -2123,7 +2242,7 @@ export async function handleCustomPlayerProxy(req: Request, url: URL): Promise<R
             offset += c.byteLength;
           }
           const fullText = new TextDecoder().decode(merged);
-          return rewritePlaylistResponse(fullText, resolvedFinalUrl, upstreamRes.status);
+          return rewritePlaylistResponse(fullText, resolvedFinalUrl, upstreamRes.status === 206 ? 200 : upstreamRes.status);
         }
 
         // Not an M3U8 playlist — stream first chunk + remaining upstream body with zero full-file buffering
