@@ -734,7 +734,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
             }, delayMs);
             return;
           }
-          const msg = 'Switching to a backup server...';
+          const msg = `${activeServerLabel} is temporarily busy. Please retry or switch to another server.`;
           setStreamStatus('error');
           setErrorMsg(msg);
           setIsBuffering(false);
@@ -756,7 +756,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           }, delayMs);
           return;
         }
-        const msg = 'Switching to a backup server...';
+        const msg = `${activeServerLabel} is temporarily busy. Please retry or switch to another server.`;
         setStreamStatus('error');
         setErrorMsg(msg);
         setIsBuffering(false);

@@ -91,7 +91,11 @@ async function withEdgeCache(
     return res;
   };
 
-  if (!options.coalesce) {
+  const isCloudflareWorkers =
+    typeof (globalThis as any).WebSocketPair !== "undefined" ||
+    typeof (globalThis as any).caches?.default !== "undefined";
+
+  if (!options.coalesce || isCloudflareWorkers) {
     return runAndStore();
   }
 

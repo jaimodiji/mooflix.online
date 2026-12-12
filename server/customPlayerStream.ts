@@ -396,9 +396,11 @@ export async function getNxshaPayloadKey(
     cachedNxshaKey = null;
   }
 
-  if (nxshaKeyPromise) return nxshaKeyPromise;
+  const isEdge =
+    Boolean(budget?.isEdge) || typeof (globalThis as any).WebSocketPair !== "undefined";
+  if (!isEdge && nxshaKeyPromise) return nxshaKeyPromise;
 
-  nxshaKeyPromise = (async () => {
+  const fetchTask = (async () => {
     try {
       const htmlRes = await fetchWithTimeout(
         `${NXSHA_BASE_URL}/embed/movie/550`,
@@ -473,10 +475,14 @@ export async function getNxshaPayloadKey(
       }
     } catch {}
     return null;
-  })().finally(() => {
+  })();
+
+  if (isEdge) {
+    return fetchTask;
+  }
+  nxshaKeyPromise = fetchTask.finally(() => {
     nxshaKeyPromise = null;
   });
-
   return nxshaKeyPromise;
 }
 
@@ -868,9 +874,11 @@ async function getWebNxshaPayloadKey(
   if (forceRefresh) {
     cachedWebNxshaKey = null;
   }
-  if (webNxshaKeyPromise) return webNxshaKeyPromise;
+  const isEdge =
+    Boolean(budget?.isEdge) || typeof (globalThis as any).WebSocketPair !== "undefined";
+  if (!isEdge && webNxshaKeyPromise) return webNxshaKeyPromise;
 
-  webNxshaKeyPromise = (async () => {
+  const fetchTask = (async () => {
     try {
       const htmlRes = await fetchWithTimeout(
         `${WEB_NXSHA_BASE_URL}/embed/movie/550`,
@@ -944,10 +952,14 @@ async function getWebNxshaPayloadKey(
       }
     } catch {}
     return null;
-  })().finally(() => {
+  })();
+
+  if (isEdge) {
+    return fetchTask;
+  }
+  webNxshaKeyPromise = fetchTask.finally(() => {
     webNxshaKeyPromise = null;
   });
-
   return webNxshaKeyPromise;
 }
 
@@ -1701,8 +1713,8 @@ export async function handleCustomPlayerStreamResolve(
     return jsonRes(staleEntry.payload, 200, streamCacheHeader);
   }
 
-  // Singleflight coalescing so 1000 concurrent viewers for the same title trigger only 1 upstream resolve
-  if (!bypassCache) {
+  // Singleflight coalescing on Node.js only (Cloudflare Workers forbids sharing I/O Promises across requests)
+  if (!bypassCache && !isEdge) {
     const existingFlight = customStreamInFlight.get(cacheKey);
     if (existingFlight) {
       try {
@@ -1712,16 +1724,16 @@ export async function handleCustomPlayerStreamResolve(
     }
   }
 
-  let resolveFlight!: (val: any) => void;
-  const flightPromise = new Promise<any>((resolve) => {
-    resolveFlight = resolve;
-  });
-  if (!bypassCache) {
+  let resolveFlight: ((val: any) => void) | null = null;
+  if (!bypassCache && !isEdge) {
+    const flightPromise = new Promise<any>((resolve) => {
+      resolveFlight = resolve;
+    });
     customStreamInFlight.set(cacheKey, flightPromise);
   }
   const finishFlight = (payload: any) => {
-    if (!bypassCache) customStreamInFlight.delete(cacheKey);
-    resolveFlight(payload);
+    if (!bypassCache && !isEdge) customStreamInFlight.delete(cacheKey);
+    if (resolveFlight) resolveFlight(payload);
   };
 
   try {
@@ -1730,19 +1742,19 @@ export async function handleCustomPlayerStreamResolve(
     imdbId = await lookupImdbIdForTmdb(tmdbId, isTv, tmdbApiKey, budget);
   }
 
-  // Kick off providers in parallel; on Edge Free Plan, defer extra web.nxsha scrapers unless primary wave misses
-  const nxshaPromise = resolveNxshaSources(tmdbId, isTv, season, episode, imdbId, budget);
-  const nitroPromise = resolveNitroSources(tmdbId, isTv, season, episode, budget);
+  // Kick off providers in parallel; isolate each provider so a single failure never breaks stream resolution
+  const nxshaPromise = resolveNxshaSources(tmdbId, isTv, season, episode, imdbId, budget).catch(() => [] as ResolvedSource[]);
+  const nitroPromise = resolveNitroSources(tmdbId, isTv, season, episode, budget).catch(() => [] as ResolvedSource[]);
   const play4uPromise = imdbId
-    ? resolvePlay4uSources(imdbId, isTv, season, episode, budget)
+    ? resolvePlay4uSources(imdbId, isTv, season, episode, budget).catch(() => ({ sources: [] as ResolvedSource[], thumbnailsUrl: undefined }))
     : Promise.resolve({ sources: [] as ResolvedSource[], thumbnailsUrl: undefined });
   const webNxshaExtraPromise = isEdge
     ? Promise.resolve([] as ResolvedSource[])
-    : resolveWebNxshaExtraSources(tmdbId, isTv, season, episode, imdbId, budget);
-  const backupPromise = resolveBackupSources(tmdbId, isTv, season, episode, budget);
+    : resolveWebNxshaExtraSources(tmdbId, isTv, season, episode, imdbId, budget).catch(() => [] as ResolvedSource[]);
+  const backupPromise = resolveBackupSources(tmdbId, isTv, season, episode, budget).catch(() => ({ sources: [] as ResolvedSource[], thumbnailsUrl: undefined }));
   const primaryPromise = isEdge
     ? Promise.resolve({ sources: [] as ResolvedSource[], thumbnailsUrl: undefined, error: undefined })
-    : resolvePrimarySources(tmdbId, isTv, season, episode, budget);
+    : resolvePrimarySources(tmdbId, isTv, season, episode, budget).catch(() => ({ sources: [] as ResolvedSource[], thumbnailsUrl: undefined, error: undefined }));
 
   let [nxshaSources, webNxshaExtraSources, nitroSources] = await Promise.all([
     nxshaPromise,
@@ -1898,6 +1910,27 @@ export async function handleCustomPlayerStreamResolve(
     if (staleEntry && Date.now() - staleEntry.timestamp < CUSTOM_STREAM_STALE_TTL_MS) {
       finishFlight(staleEntry.payload);
       return jsonRes(staleEntry.payload, 200, "public, max-age=30, s-maxage=60, stale-while-revalidate=300");
+    }
+    if (budget.fallbackCandidates.length > 0) {
+      const fbSeen = new Set<string>();
+      const fbCleaned = budget.fallbackCandidates
+        .filter((item) => {
+          if (fbSeen.has(item.url)) return false;
+          fbSeen.add(item.url);
+          return true;
+        })
+        .map(({ isHevc: _omit, ...rest }) => rest);
+      if (fbCleaned.length > 0) {
+        const fbPayload = {
+          available: true,
+          provider: fbCleaned[0].id?.startsWith("play4u") ? "dual-audio" : "fast-mirror",
+          resolvedTmdbId: tmdbId,
+          streamUrl: fbCleaned[0].url,
+          sources: fbCleaned,
+        };
+        finishFlight(fbPayload);
+        return jsonRes(fbPayload, 200, "public, max-age=30, s-maxage=60");
+      }
     }
     const errPayload = {
       available: false,
@@ -2681,28 +2714,32 @@ export async function handleCustomPlayerSubtitles(
   if (cached && Date.now() - cached.timestamp < CUSTOM_SUBTITLES_TTL_MS) {
     return jsonRes({ tracks: cached.tracks }, 200, "public, max-age=1800, s-maxage=7200, stale-while-revalidate=86400");
   }
-  const existingSubFlight = customSubtitlesInFlight.get(cacheKey);
-  if (existingSubFlight) {
-    try {
-      const tracks = await existingSubFlight;
-      return jsonRes({ tracks }, 200, "public, max-age=1800, s-maxage=7200, stale-while-revalidate=86400");
-    } catch {}
-  }
-  let resolveSubFlight!: (tracks: SubtitleTrackOut[]) => void;
-  customSubtitlesInFlight.set(
-    cacheKey,
-    new Promise<SubtitleTrackOut[]>((resolve) => {
-      resolveSubFlight = resolve;
-    })
-  );
-  const finishSubFlight = (tracks: SubtitleTrackOut[]) => {
-    customSubtitlesInFlight.delete(cacheKey);
-    resolveSubFlight(tracks);
-  };
-  try {
-
   const isEdgeRuntime =
     Boolean(options?.edgeMode) || typeof (globalThis as any).WebSocketPair !== "undefined";
+
+  if (!isEdgeRuntime) {
+    const existingSubFlight = customSubtitlesInFlight.get(cacheKey);
+    if (existingSubFlight) {
+      try {
+        const tracks = await existingSubFlight;
+        return jsonRes({ tracks }, 200, "public, max-age=1800, s-maxage=7200, stale-while-revalidate=86400");
+      } catch {}
+    }
+  }
+  let resolveSubFlight: ((tracks: SubtitleTrackOut[]) => void) | null = null;
+  if (!isEdgeRuntime) {
+    customSubtitlesInFlight.set(
+      cacheKey,
+      new Promise<SubtitleTrackOut[]>((resolve) => {
+        resolveSubFlight = resolve;
+      })
+    );
+  }
+  const finishSubFlight = (tracks: SubtitleTrackOut[]) => {
+    if (!isEdgeRuntime) customSubtitlesInFlight.delete(cacheKey);
+    if (resolveSubFlight) resolveSubFlight(tracks);
+  };
+  try {
   const budget = new SubrequestBudget(isEdgeRuntime, isEdgeRuntime ? 42 : 140);
 
   if (!imdbId && tmdbApiKey) {
