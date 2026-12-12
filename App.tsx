@@ -515,7 +515,13 @@ const App: React.FC = () => {
           window.history.replaceState({ root: 'moflix_app', tab: 'home', isGuard: true }, '', '/');
           window.history.pushState({ root: 'moflix_app', tab: 'home', isHome: true }, '', '/');
         } else {
-          const normalizedPath = urlTab === 'sports' ? '/sports-live-tv' : currentPath;
+          const isSportPlayDeepLink =
+            (currentPath === '/sport/play' || currentPath === '/sports/play') &&
+            Boolean(window.location.search);
+          const normalizedPath =
+            urlTab === 'sports' && !isSportPlayDeepLink
+              ? '/sports-live-tv'
+              : `${currentPath}${window.location.search}`;
           window.history.replaceState({ root: 'moflix_app', tab: urlTab }, '', normalizedPath);
         }
       }

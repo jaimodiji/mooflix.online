@@ -126,10 +126,11 @@ class SubrequestBudget {
   private used = 0;
   readonly limit: number;
   readonly isEdge: boolean;
+  readonly probeMemo = new Map<string, Promise<ProbeOutcome>>();
 
   constructor(isEdge: boolean, limit?: number) {
     this.isEdge = isEdge;
-    this.limit = limit ?? (isEdge ? 42 : 250);
+    this.limit = limit ?? (isEdge ? 36 : 250);
   }
 
   remaining(): number {
@@ -259,8 +260,14 @@ async function probeStreamWithReferer(
   if (!isSafeExternalHttpUrl(streamUrl)) {
     return { ok: false, referer, allowDirectCors: false };
   }
-  const streamKind = detectStreamType(streamUrl, hintType);
-  try {
+  const memoKey = `${referer}|${streamUrl}`;
+  if (budget) {
+    const existing = budget.probeMemo.get(memoKey);
+    if (existing) return existing;
+  }
+  const runProbe = async (): Promise<ProbeOutcome> => {
+    const streamKind = detectStreamType(streamUrl, hintType);
+    try {
     const headers: Record<string, string> = {
       "User-Agent": DEFAULT_UA,
       Accept: "*/*",
@@ -319,6 +326,12 @@ async function probeStreamWithReferer(
   } catch {
     return { ok: false, referer, allowDirectCors: false };
   }
+  };
+  const promise = runProbe();
+  if (budget) {
+    budget.probeMemo.set(memoKey, promise);
+  }
+  return promise;
 }
 
 async function probePlayableUrl(
@@ -665,19 +678,20 @@ async function resolveNxshaSources(
   let activeKey = await getNxshaPayloadKey(false, budget);
   if (!activeKey) return [];
 
-  const providers: Array<{ scraper: string; preferRef: string; fallbackRef: string; maxPick: number }> = [
+  const allProviders: Array<{ scraper: string; preferRef: string; fallbackRef: string; maxPick: number }> = [
     { scraper: "nitro", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 2 : 3 },
     { scraper: "icemango", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
     { scraper: "purstream", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
-    { scraper: "watchout", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
-    { scraper: "vixolity", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
-    { scraper: "ophim", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
     { scraper: "castle", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 2 : 4 },
     { scraper: "mahalala", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 3 },
     { scraper: "streamflix", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
     { scraper: "hdhub4u", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 3 },
+    { scraper: "watchout", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "vixolity", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
+    { scraper: "ophim", preferRef: NXSHA_REFERER, fallbackRef: NO_REFERER, maxPick: budget?.isEdge ? 1 : 2 },
     { scraper: "k4khdhub", preferRef: NO_REFERER, fallbackRef: NXSHA_REFERER, maxPick: budget?.isEdge ? 1 : 3 },
   ];
+  const providers = budget?.isEdge ? allProviders.slice(0, 7) : allProviders;
 
   const embedReferer = isTv
     ? `${NXSHA_BASE_URL}/embed/tv/${encodeURIComponent(tmdbId)}/${season}/${episode}`
@@ -935,7 +949,7 @@ async function resolveWebNxshaExtraSources(
   ];
 
   // On Cloudflare Free Plan (50 subrequest cap), query top high-yield direct scrapers while preserving probe budget
-  const extraProviders = budget?.isEdge ? allExtraProviders.slice(0, 8) : allExtraProviders;
+  const extraProviders = budget?.isEdge ? allExtraProviders.slice(0, 5) : allExtraProviders;
 
   const embedReferer = isTv
     ? `${WEB_NXSHA_BASE_URL}/embed/tv/${encodeURIComponent(tmdbId)}/${season}/${episode}`
@@ -945,7 +959,7 @@ async function resolveWebNxshaExtraSources(
     cfg: { scraper: string; preferRef: string; fallbackRef: string; maxPick: number },
     key: string
   ): Promise<{ sources: ResolvedSource[]; decryptFailed: boolean }> => {
-    if (budget?.isEdge && budget.remaining() <= 14) {
+    if (budget?.isEdge && budget.remaining() <= 4) {
       return { sources: [], decryptFailed: false };
     }
     const q = encryptNxshaPayload(
@@ -1543,8 +1557,10 @@ async function resolvePlay4uSources(
   }
 }
 
-const CUSTOM_STREAM_CACHE_TTL_MS = 90 * 1000;
+const CUSTOM_STREAM_CACHE_TTL_MS = 5 * 60 * 1000;
+const CUSTOM_STREAM_STALE_TTL_MS = 45 * 60 * 1000;
 const customStreamResolveCache = new Map<string, { payload: any; timestamp: number }>();
+const customStreamInFlight = new Map<string, Promise<any>>();
 const tmdbToImdbCache = new Map<string, { imdbId: string; timestamp: number }>();
 
 async function lookupImdbIdForTmdb(
@@ -1592,7 +1608,7 @@ export async function handleCustomPlayerStreamResolve(
   const isEdge =
     Boolean(options?.edgeMode) ||
     typeof (globalThis as any).WebSocketPair !== "undefined";
-  const budget = new SubrequestBudget(isEdge, isEdge ? 42 : 250);
+  const budget = new SubrequestBudget(isEdge, isEdge ? 36 : 250);
 
   const rawType = (url.searchParams.get("type") || "movie").toLowerCase();
   const isTv = rawType === "tv" || rawType === "series" || rawType === "shows" || rawType === "anime";
@@ -1629,31 +1645,59 @@ export async function handleCustomPlayerStreamResolve(
     return jsonRes({ available: false, error: "Missing TMDB ID" }, 400);
   }
 
+  const streamCacheHeader = bypassCache
+    ? "no-cache, no-store"
+    : "public, max-age=120, s-maxage=300, stale-while-revalidate=600";
   const cacheKey = `v2:${isTv ? "tv" : "movie"}:${tmdbId}:${season}:${episode}`;
+  const staleEntry = customStreamResolveCache.get(cacheKey);
+  if (!bypassCache && staleEntry && Date.now() - staleEntry.timestamp < CUSTOM_STREAM_CACHE_TTL_MS) {
+    return jsonRes(staleEntry.payload, 200, streamCacheHeader);
+  }
+
+  // Singleflight coalescing so 1000 concurrent viewers for the same title trigger only 1 upstream resolve
   if (!bypassCache) {
-    const cached = customStreamResolveCache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < CUSTOM_STREAM_CACHE_TTL_MS) {
-      return jsonRes(cached.payload, 200, "no-cache, no-store, must-revalidate");
+    const existingFlight = customStreamInFlight.get(cacheKey);
+    if (existingFlight) {
+      try {
+        const shared = await existingFlight;
+        if (shared) return jsonRes(shared, 200, shared.available ? streamCacheHeader : "no-cache");
+      } catch {}
     }
   }
+
+  let resolveFlight!: (val: any) => void;
+  const flightPromise = new Promise<any>((resolve) => {
+    resolveFlight = resolve;
+  });
+  if (!bypassCache) {
+    customStreamInFlight.set(cacheKey, flightPromise);
+  }
+  const finishFlight = (payload: any) => {
+    if (!bypassCache) customStreamInFlight.delete(cacheKey);
+    resolveFlight(payload);
+  };
+
+  try {
 
   if (!imdbId && tmdbApiKey) {
     imdbId = await lookupImdbIdForTmdb(tmdbId, isTv, tmdbApiKey, budget);
   }
 
-  // Kick off all providers in parallel; stay strictly under Cloudflare Free Plan's 50-subrequest limit in Edge mode
+  // Kick off providers in parallel; on Edge Free Plan, defer extra web.nxsha scrapers unless primary wave misses
   const nxshaPromise = resolveNxshaSources(tmdbId, isTv, season, episode, imdbId, budget);
   const nitroPromise = resolveNitroSources(tmdbId, isTv, season, episode, budget);
   const play4uPromise = imdbId
     ? resolvePlay4uSources(imdbId, isTv, season, episode, budget)
     : Promise.resolve({ sources: [] as ResolvedSource[], thumbnailsUrl: undefined });
-  const webNxshaExtraPromise = resolveWebNxshaExtraSources(tmdbId, isTv, season, episode, imdbId, budget);
+  const webNxshaExtraPromise = isEdge
+    ? Promise.resolve([] as ResolvedSource[])
+    : resolveWebNxshaExtraSources(tmdbId, isTv, season, episode, imdbId, budget);
   const backupPromise = resolveBackupSources(tmdbId, isTv, season, episode, budget);
   const primaryPromise = isEdge
     ? Promise.resolve({ sources: [] as ResolvedSource[], thumbnailsUrl: undefined, error: undefined })
     : resolvePrimarySources(tmdbId, isTv, season, episode, budget);
 
-  const [nxshaSources, webNxshaExtraSources, nitroSources] = await Promise.all([
+  let [nxshaSources, webNxshaExtraSources, nitroSources] = await Promise.all([
     nxshaPromise,
     webNxshaExtraPromise,
     nitroPromise,
@@ -1669,6 +1713,14 @@ export async function handleCustomPlayerStreamResolve(
     play4uHit = racedP4;
   } else {
     play4uHit = await play4uPromise;
+  }
+
+  if (
+    isEdge &&
+    nxshaSources.length + nitroSources.length + play4uHit.sources.length === 0 &&
+    budget.remaining() > 5
+  ) {
+    webNxshaExtraSources = await resolveWebNxshaExtraSources(tmdbId, isTv, season, episode, imdbId, budget);
   }
 
   const hasFastHls =
@@ -1749,23 +1801,41 @@ export async function handleCustomPlayerStreamResolve(
       sources: cleanedSources,
       thumbnailsUrl: primaryHit.thumbnailsUrl || backupHit.thumbnailsUrl || play4uHit.thumbnailsUrl,
     };
-    if (customStreamResolveCache.size > 300) {
+    if (customStreamResolveCache.size > 500) {
       const oldestKey = customStreamResolveCache.keys().next().value;
       if (oldestKey) customStreamResolveCache.delete(oldestKey);
     }
     customStreamResolveCache.set(cacheKey, { payload, timestamp: Date.now() });
-    return jsonRes(payload, 200, "no-cache, no-store, must-revalidate");
+    finishFlight(payload);
+    return jsonRes(payload, 200, streamCacheHeader);
   }
 
-  return jsonRes(
-    {
+  // Serve last-known-good stale stream list during transient upstream outages/spikes
+  if (staleEntry && Date.now() - staleEntry.timestamp < CUSTOM_STREAM_STALE_TTL_MS) {
+    finishFlight(staleEntry.payload);
+    return jsonRes(staleEntry.payload, 200, "public, max-age=30, s-maxage=60, stale-while-revalidate=300");
+  }
+
+  const missPayload = {
+    available: false,
+    resolvedTmdbId: tmdbId,
+    error: primaryHit.error || "No playable stream found for this title",
+  };
+  finishFlight(missPayload);
+  return jsonRes(missPayload, 200, "no-cache");
+  } catch {
+    if (staleEntry && Date.now() - staleEntry.timestamp < CUSTOM_STREAM_STALE_TTL_MS) {
+      finishFlight(staleEntry.payload);
+      return jsonRes(staleEntry.payload, 200, "public, max-age=30, s-maxage=60, stale-while-revalidate=300");
+    }
+    const errPayload = {
       available: false,
       resolvedTmdbId: tmdbId,
-      error: primaryHit.error || "No playable stream found for this title",
-    },
-    200,
-    "no-cache"
-  );
+      error: "Stream temporarily busy",
+    };
+    finishFlight(errPayload);
+    return jsonRes(errPayload, 200, "no-cache");
+  }
 }
 
 const DIRECT_SEG_ALLOW_TTL_MS = 6 * 60 * 60 * 1000;
@@ -1941,7 +2011,7 @@ export async function handleCustomPlayerProxy(req: Request, url: URL): Promise<R
         status: 200,
         headers: {
           "Content-Type": "text/vtt; charset=utf-8",
-          "Cache-Control": "public, max-age=3600",
+          "Cache-Control": "public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400",
           ...CORS_HEADERS,
         },
       });
@@ -1993,11 +2063,18 @@ export async function handleCustomPlayerProxy(req: Request, url: URL): Promise<R
         })
         .join("\n");
 
+      const isVodComplete = isMediaPlaylist && playlistText.includes("#EXT-X-ENDLIST");
+      const playlistCacheControl = isVodComplete
+        ? "public, max-age=120, s-maxage=300, stale-while-revalidate=600"
+        : isMasterPlaylist
+          ? "public, max-age=60, s-maxage=120, stale-while-revalidate=300"
+          : "public, max-age=2, s-maxage=2, stale-while-revalidate=4";
+
       return new Response(rewritten, {
         status,
         headers: {
           "Content-Type": "application/vnd.apple.mpegurl; charset=utf-8",
-          "Cache-Control": "no-cache, no-store, must-revalidate",
+          "Cache-Control": status === 200 ? playlistCacheControl : "no-cache, no-store",
           ...CORS_HEADERS,
         },
       });
@@ -2082,7 +2159,7 @@ export async function handleCustomPlayerProxy(req: Request, url: URL): Promise<R
         const passHeaders: Record<string, string> = {
           "Content-Type": normalizedCt,
           "Cache-Control": upstreamRes.ok && isMediaChunkExt
-            ? "public, max-age=3600"
+            ? "public, max-age=3600, s-maxage=14400, stale-while-revalidate=86400"
             : "no-cache, no-store",
           ...CORS_HEADERS,
         };
@@ -2107,7 +2184,7 @@ export async function handleCustomPlayerProxy(req: Request, url: URL): Promise<R
           : upstreamRes.headers.get("content-type") || "application/octet-stream",
       "Cache-Control":
         upstreamRes.ok && /\.(ts|m4s|m4a|mp4|vtt|key|png|jpg|css|js|html|webp)(\?|$)/i.test(pathnameLower)
-          ? "public, max-age=3600"
+          ? "public, max-age=3600, s-maxage=14400, stale-while-revalidate=86400"
           : "no-cache, no-store",
       ...CORS_HEADERS,
     };
@@ -2147,6 +2224,7 @@ interface SubtitleCandidateTrack {
 
 const CUSTOM_SUBTITLES_TTL_MS = 30 * 60 * 1000;
 const customSubtitlesCache = new Map<string, { tracks: SubtitleTrackOut[]; timestamp: number }>();
+const customSubtitlesInFlight = new Map<string, Promise<SubtitleTrackOut[]>>();
 
 async function probeSubtitleUrl(
   targetUrl: string,
@@ -2482,8 +2560,27 @@ export async function handleCustomPlayerSubtitles(
   const cacheKey = `${isTv ? "tv" : "movie"}:${tmdbId}:${season}:${episode}:${imdbId}`;
   const cached = customSubtitlesCache.get(cacheKey);
   if (cached && Date.now() - cached.timestamp < CUSTOM_SUBTITLES_TTL_MS) {
-    return jsonRes({ tracks: cached.tracks }, 200, "public, max-age=1800");
+    return jsonRes({ tracks: cached.tracks }, 200, "public, max-age=1800, s-maxage=7200, stale-while-revalidate=86400");
   }
+  const existingSubFlight = customSubtitlesInFlight.get(cacheKey);
+  if (existingSubFlight) {
+    try {
+      const tracks = await existingSubFlight;
+      return jsonRes({ tracks }, 200, "public, max-age=1800, s-maxage=7200, stale-while-revalidate=86400");
+    } catch {}
+  }
+  let resolveSubFlight!: (tracks: SubtitleTrackOut[]) => void;
+  customSubtitlesInFlight.set(
+    cacheKey,
+    new Promise<SubtitleTrackOut[]>((resolve) => {
+      resolveSubFlight = resolve;
+    })
+  );
+  const finishSubFlight = (tracks: SubtitleTrackOut[]) => {
+    customSubtitlesInFlight.delete(cacheKey);
+    resolveSubFlight(tracks);
+  };
+  try {
 
   const isEdgeRuntime =
     Boolean(options?.edgeMode) || typeof (globalThis as any).WebSocketPair !== "undefined";
@@ -2610,12 +2707,17 @@ export async function handleCustomPlayerSubtitles(
   ).filter((t): t is SubtitleTrackOut => Boolean(t));
 
   if (verifiedTracks.length > 0 || imdbId) {
-    if (customSubtitlesCache.size > 200) {
+    if (customSubtitlesCache.size > 500) {
       const oldestKey = customSubtitlesCache.keys().next().value;
       if (oldestKey) customSubtitlesCache.delete(oldestKey);
     }
     customSubtitlesCache.set(cacheKey, { tracks: verifiedTracks, timestamp: Date.now() });
   }
 
-  return jsonRes({ tracks: verifiedTracks }, 200, "public, max-age=1800");
+  finishSubFlight(verifiedTracks);
+  return jsonRes({ tracks: verifiedTracks }, 200, "public, max-age=1800, s-maxage=7200, stale-while-revalidate=86400");
+  } catch {
+    finishSubFlight(cached?.tracks || []);
+    return jsonRes({ tracks: cached?.tracks || [] }, 200, "public, max-age=300, s-maxage=300");
+  }
 }

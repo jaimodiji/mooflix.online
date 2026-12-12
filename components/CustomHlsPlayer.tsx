@@ -661,8 +661,9 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         setStreamSources([]);
         setActiveSourceIndex(0);
         setStreamStatus('error');
-        setErrorMsg(`Content is unavailable on ${activeServerLabel} right now. Please switch to another server.`);
+        setErrorMsg(`Switching to a working stream for this title...`);
         setIsBuffering(false);
+        onStreamUnavailable?.(`Switching to a working stream for this title...`);
         return;
       }
 
@@ -726,13 +727,14 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
             : [];
 
         if (!res.ok || !data?.available || sourcesList.length === 0) {
-          if (attempt < 1) {
+          if (attempt < 2) {
+            const delayMs = attempt === 0 ? 900 : 2000;
             retryTimer = window.setTimeout(() => {
               if (mounted) resolveSources(attempt + 1);
-            }, 1200);
+            }, delayMs);
             return;
           }
-          const msg = data?.error || 'Content is unavailable on Server 1 right now. Please switch to Server 2 or Server 3.';
+          const msg = 'Switching to a backup server...';
           setStreamStatus('error');
           setErrorMsg(msg);
           setIsBuffering(false);
@@ -747,13 +749,14 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         setActiveSourceIndex(0);
       } catch (err: any) {
         if (err?.name === 'AbortError' || !mounted) return;
-        if (attempt < 1) {
+        if (attempt < 2) {
+          const delayMs = attempt === 0 ? 900 : 2000;
           retryTimer = window.setTimeout(() => {
             if (mounted) resolveSources(attempt + 1);
-          }, 1200);
+          }, delayMs);
           return;
         }
-        const msg = 'Could not connect to Server 1. Please switch to Server 2 or Server 3.';
+        const msg = 'Switching to a backup server...';
         setStreamStatus('error');
         setErrorMsg(msg);
         setIsBuffering(false);
@@ -1177,14 +1180,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         freshSourcesCacheRef.current = null;
       }
 
-      // 2. If startup failed on a manually picked stream, honor lock only before playback;
-      // mid-playback at 20-30 min, NEVER dead-end if other working Server 1 mirrors exist!
-      if (!hadActivePlayback && userManualStreamPickRef.current && !isLiveStream && !hasPreResolvedSources) {
-        setStreamStatus('error');
-        setErrorMsg(fallbackMsg);
-        setIsBuffering(false);
-        return;
-      }
+      // 2. Always try remaining healthy mirrors instead of dead-ending on an unavailable screen.
 
       failedSourceIndicesRef.current.add(activeSourceIndex);
 
@@ -1244,17 +1240,29 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
       onStreamUnavailable?.(fallbackMsg);
     };
 
-    // Fast startup & re-attach watchdog: guards EVERY attach/re-attach (prevents permanent "Loading stream..." hangs)
+    // Network-aware startup & re-attach watchdog (gives slow connections time to load first low-bitrate chunk)
+    const navConn = (navigator as any)?.connection || (navigator as any)?.mozConnection || (navigator as any)?.webkitConnection;
+    const navEffType = String(navConn?.effectiveType || '').toLowerCase();
+    const navDownlink = Number(navConn?.downlink || 0);
+    const navRttMs = Number(navConn?.rtt || 0);
+    const isSlowNetForWatchdog =
+      Boolean(navConn?.saveData) ||
+      navEffType === 'slow-2g' ||
+      navEffType === '2g' ||
+      navEffType === '3g' ||
+      (navDownlink > 0 && navDownlink < 1.8) ||
+      navRttMs >= 250;
+
     const canStartupSwitch = !userManualStreamPickRef.current && hasUntriedBackup();
     const startupTimeoutMs = hadPlaybackThisSessionRef.current
-      ? 16000
+      ? isSlowNetForWatchdog ? 24000 : 16000
       : isLiveStream && hasPreResolvedSources
         ? canStartupSwitch
-          ? 9500
-          : 22000
+          ? isSlowNetForWatchdog ? 18000 : 9500
+          : isSlowNetForWatchdog ? 28000 : 22000
         : canStartupSwitch
-          ? 8500
-          : 18000;
+          ? isSlowNetForWatchdog ? 18000 : 8500
+          : isSlowNetForWatchdog ? 26000 : 18000;
     watchdogTimer = window.setTimeout(() => {
       if (!mounted || settledReady) return;
       if (videoEl.readyState >= 2 || (videoEl.currentTime > 0.5 && videoEl.buffered.length > 0)) {
@@ -1369,8 +1377,10 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         }
       }
 
-      // Stage 3: Switch live channel/embed (>= 10.5s) OR refresh/failover VOD cleanly at exact timestamp (>= 13.5s)
-      const stage3ThresholdMs = isLiveStream ? 10500 : 13500;
+      // Stage 3: Switch live channel/embed OR refresh/failover VOD cleanly (more patient on slow internet)
+      const stage3ThresholdMs = isLiveStream
+        ? isSlowNetForWatchdog ? 18000 : 10500
+        : isSlowNetForWatchdog ? 22000 : 13500;
       if (stalledForMs >= stage3ThresholdMs) {
         if (isLiveStream && hasPreResolvedSources) {
           advanceOrFail(
@@ -1462,18 +1472,31 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
     } else if (Hls.isSupported()) {
       const conn = (navigator as any)?.connection || (navigator as any)?.mozConnection || (navigator as any)?.webkitConnection;
       const navDownlinkMbps = Number(conn?.downlink || 0);
+      const navRtt = Number(conn?.rtt || 0);
       const effectiveType = String(conn?.effectiveType || '').toLowerCase();
       const saveData = Boolean(conn?.saveData);
-      const isSlowConn = saveData || effectiveType === 'slow-2g' || effectiveType === '2g' || effectiveType === '3g';
+      const isVerySlowConn =
+        effectiveType === 'slow-2g' ||
+        effectiveType === '2g' ||
+        (navDownlinkMbps > 0 && navDownlinkMbps < 0.7) ||
+        navRtt >= 500;
+      const isSlowConn =
+        saveData ||
+        isVerySlowConn ||
+        effectiveType === '3g' ||
+        (navDownlinkMbps > 0 && navDownlinkMbps < 1.8) ||
+        navRtt >= 250;
       const isMobileViewport = typeof window !== 'undefined' && window.innerWidth <= 768;
 
-      const estimatedBps = isSlowConn
-        ? 450_000
-        : Number.isFinite(navDownlinkMbps) && navDownlinkMbps > 0
-          ? Math.max(350_000, Math.min(4_500_000, Math.round(navDownlinkMbps * 1_000_000 * 0.7)))
-          : isMobileViewport
-            ? 950_000
-            : 1_500_000;
+      const estimatedBps = isVerySlowConn
+        ? 220_000
+        : isSlowConn
+          ? 380_000
+          : Number.isFinite(navDownlinkMbps) && navDownlinkMbps > 0
+            ? Math.max(320_000, Math.min(4_500_000, Math.round(navDownlinkMbps * 1_000_000 * 0.65)))
+            : isMobileViewport
+              ? 700_000
+              : 1_200_000;
 
       // Compute exact resume timestamp BEFORE loading so hls.js starts fetching segments right at target time
       let initialStartPos = -1;
@@ -1489,15 +1512,19 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         }
       }
 
-      const fastFailMode = hasUntriedBackup() && !userManualStreamPickRef.current;
+      const fastFailMode = hasUntriedBackup() && !userManualStreamPickRef.current && !isSlowConn;
 
-      // Lightweight adaptive buffering + lean back-buffer eviction so 2-3h movies never hit 30-min MSE exhaustion
+      // Adaptive buffering: low-bitrate fast startup + deeper forward cushion on slow networks so micro-drops never freeze
       const backBufferLength = isLiveStream ? (isSlowConn ? 6 : 8) : isSlowConn ? 8 : isMobileViewport ? 10 : 12;
-      const maxBufferLength = isLiveStream ? (isSlowConn ? 12 : isMobileViewport ? 16 : 20) : isSlowConn ? 16 : isMobileViewport ? 24 : 32;
-      const maxMaxBufferLength = isLiveStream ? (isSlowConn ? 24 : isMobileViewport ? 32 : 40) : isSlowConn ? 32 : isMobileViewport ? 48 : 64;
+      const maxBufferLength = isLiveStream
+        ? isSlowConn ? 24 : isMobileViewport ? 18 : 22
+        : isSlowConn ? 45 : isMobileViewport ? 28 : 36;
+      const maxMaxBufferLength = isLiveStream
+        ? isSlowConn ? 45 : isMobileViewport ? 34 : 42
+        : isSlowConn ? 90 : isMobileViewport ? 56 : 72;
       const maxBufferSize = isLiveStream
-        ? (isSlowConn ? 16 : isMobileViewport ? 24 : 32) * 1000 * 1000
-        : (isSlowConn ? 20 : isMobileViewport ? 34 : 50) * 1000 * 1000;
+        ? (isSlowConn ? 28 : isMobileViewport ? 24 : 32) * 1000 * 1000
+        : (isSlowConn ? 36 : isMobileViewport ? 36 : 52) * 1000 * 1000;
 
       const hls = new Hls({
         enableWorker: true,
@@ -1509,32 +1536,68 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
         maxBufferLength,
         maxMaxBufferLength,
         maxBufferSize,
-        maxBufferHole: 0.6,
+        maxBufferHole: isSlowConn ? 0.9 : 0.6,
         highBufferWatchdogPeriod: 2,
         nudgeOffset: 0.25,
-        nudgeMaxRetry: 10,
-        liveSyncDurationCount: 2,
-        liveMaxLatencyDurationCount: 8,
+        nudgeMaxRetry: isSlowConn ? 14 : 10,
+        liveSyncDurationCount: isSlowConn ? 3 : 2,
+        liveMaxLatencyDurationCount: isSlowConn ? 12 : 8,
         startLevel: isSlowConn ? 0 : -1,
         capLevelToPlayerSize: true,
         abrEwmaDefaultEstimate: estimatedBps,
-        abrEwmaFastLive: 3,
-        abrEwmaSlowLive: 8,
-        abrEwmaFastVoD: 2.5,
-        abrEwmaSlowVoD: 7,
-        abrBandWidthFactor: 0.78,
-        abrBandWidthUpFactor: 0.6,
-        manifestLoadingTimeOut: isLiveStream ? (fastFailMode ? 6500 : 12000) : fastFailMode ? 7000 : 12000,
-        manifestLoadingMaxRetry: isLiveStream ? (fastFailMode ? 1 : 3) : fastFailMode ? 1 : 4,
-        manifestLoadingRetryDelay: 600,
-        levelLoadingTimeOut: isLiveStream ? (fastFailMode ? 6500 : 12000) : fastFailMode ? 7000 : 12000,
-        levelLoadingMaxRetry: isLiveStream ? (fastFailMode ? 1 : 3) : fastFailMode ? 1 : 4,
-        levelLoadingRetryDelay: 600,
-        fragLoadingTimeOut: isLiveStream ? (fastFailMode ? 11000 : 20000) : 18000,
-        fragLoadingMaxRetry: isLiveStream ? (fastFailMode ? 3 : 5) : 5,
-        fragLoadingRetryDelay: 700,
+        abrEwmaFastLive: isSlowConn ? 2 : 3,
+        abrEwmaSlowLive: isSlowConn ? 9 : 8,
+        abrEwmaFastVoD: isSlowConn ? 2 : 2.5,
+        abrEwmaSlowVoD: isSlowConn ? 8 : 7,
+        abrBandWidthFactor: isSlowConn ? 0.62 : 0.75,
+        abrBandWidthUpFactor: isSlowConn ? 0.42 : 0.58,
+        manifestLoadingTimeOut: isSlowConn
+          ? isLiveStream ? 14000 : 16000
+          : isLiveStream ? (fastFailMode ? 6500 : 12000) : fastFailMode ? 7000 : 12000,
+        manifestLoadingMaxRetry: isSlowConn ? 3 : isLiveStream ? (fastFailMode ? 1 : 3) : fastFailMode ? 1 : 4,
+        manifestLoadingRetryDelay: isSlowConn ? 800 : 600,
+        levelLoadingTimeOut: isSlowConn
+          ? isLiveStream ? 14000 : 16000
+          : isLiveStream ? (fastFailMode ? 6500 : 12000) : fastFailMode ? 7000 : 12000,
+        levelLoadingMaxRetry: isSlowConn ? 3 : isLiveStream ? (fastFailMode ? 1 : 3) : fastFailMode ? 1 : 4,
+        levelLoadingRetryDelay: isSlowConn ? 800 : 600,
+        fragLoadingTimeOut: isSlowConn
+          ? isLiveStream ? 24000 : 28000
+          : isLiveStream ? (fastFailMode ? 11000 : 20000) : 18000,
+        fragLoadingMaxRetry: isSlowConn ? 6 : isLiveStream ? (fastFailMode ? 3 : 5) : 5,
+        fragLoadingRetryDelay: isSlowConn ? 900 : 700,
       });
       hlsRef.current = hls;
+
+      // Dynamically downshift quality immediately if user's network drops mid-playback
+      if (conn && typeof conn.addEventListener === 'function') {
+        const onNetChange = () => {
+          if (!mounted || !hlsRef.current) return;
+          const et = String(conn.effectiveType || '').toLowerCase();
+          const dl = Number(conn.downlink || 0);
+          const rt = Number(conn.rtt || 0);
+          const droppedSlow =
+            Boolean(conn.saveData) ||
+            et === 'slow-2g' ||
+            et === '2g' ||
+            et === '3g' ||
+            (dl > 0 && dl < 1.5) ||
+            rt >= 300;
+          if (droppedSlow && selectedQualityIndex === -1 && (hlsRef.current.levels?.length || 0) > 1) {
+            try {
+              hlsRef.current.autoLevelCapping = 0;
+              hlsRef.current.nextLoadLevel = 0;
+              abrCappedUntilRef.current = Date.now() + 20000;
+            } catch {}
+          }
+        };
+        conn.addEventListener('change', onNetChange);
+        cleanupMediaListeners.push(() => {
+          try {
+            conn.removeEventListener('change', onNetChange);
+          } catch {}
+        });
+      }
       let lastAppliedAudioCount = 0;
       let expiredSegErrCount = 0;
 
@@ -1668,7 +1731,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
             if ((hls.levels?.length || 0) > 1 && selectedQualityIndex === -1) {
               try {
                 hls.autoLevelCapping = 0;
-                abrCappedUntilRef.current = Date.now() + 12000;
+                abrCappedUntilRef.current = Date.now() + 20000;
               } catch {}
             }
           } else if (
@@ -1679,7 +1742,7 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
               try {
                 hls.autoLevelCapping = 0;
                 hls.nextLoadLevel = 0;
-                abrCappedUntilRef.current = Date.now() + 12000;
+                abrCappedUntilRef.current = Date.now() + 20000;
               } catch {}
             }
           }
@@ -2817,10 +2880,10 @@ export const CustomHlsPlayer: React.FC<CustomHlsPlayerProps> = ({
           <div className="max-w-md rounded-2xl bg-[#101018]/90 backdrop-blur-2xl shadow-[0_24px_64px_rgba(0,0,0,0.85)] p-5 sm:p-6 space-y-4">
             <div className="space-y-1.5">
               <h3 className="text-sm sm:text-base font-semibold text-white">
-                Content unavailable on {activeServerLabel}
+                Stream temporarily busy
               </h3>
               <p className="text-xs sm:text-sm text-white/75 leading-relaxed">
-                {errorMsg || `This title is not available on ${activeServerLabel} right now. Please switch to another server to watch.`}
+                {errorMsg || `Please retry or switch to another server to keep watching.`}
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">

@@ -25,6 +25,92 @@ export const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Headers": "Content-Type, Authorization",
 };
 
+const edgeInFlight = new Map<string, Promise<Response>>();
+
+function getDefaultEdgeCache(): Cache | null {
+  try {
+    const c = (globalThis as any).caches;
+    return c && c.default ? (c.default as Cache) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function withEdgeCache(
+  req: Request,
+  producer: () => Promise<Response>,
+  options: {
+    bypass?: boolean;
+    coalesce?: boolean;
+    waitUntil?: (p: Promise<unknown>) => void;
+    forceCacheControl?: string;
+  } = {}
+): Promise<Response> {
+  if (req.method !== "GET" || options.bypass || req.headers.get("range")) {
+    return producer();
+  }
+  const cache = getDefaultEdgeCache();
+  const cacheKey = new Request(req.url, { method: "GET" });
+
+  if (cache) {
+    try {
+      const hit = await cache.match(cacheKey);
+      if (hit) return hit;
+    } catch {}
+  }
+
+  const runAndStore = async (): Promise<Response> => {
+    const rawRes = await producer();
+    let res = rawRes;
+    if (options.forceCacheControl && rawRes.status === 200) {
+      const hdrs = new Headers(rawRes.headers);
+      const existingCc = (hdrs.get("cache-control") || "").toLowerCase();
+      if (!existingCc.includes("s-maxage")) {
+        hdrs.set("Cache-Control", options.forceCacheControl);
+        res = new Response(rawRes.body, {
+          status: rawRes.status,
+          statusText: rawRes.statusText,
+          headers: hdrs,
+        });
+      }
+    }
+
+    if (cache && res.status === 200) {
+      const cc = (res.headers.get("cache-control") || "").toLowerCase();
+      if (!cc.includes("no-store") && !cc.includes("no-cache") && !cc.includes("private") && (cc.includes("s-maxage") || cc.includes("max-age"))) {
+        try {
+          const putPromise = cache.put(cacheKey, res.clone()).catch(() => {});
+          if (options.waitUntil) {
+            options.waitUntil(putPromise);
+          } else {
+            void putPromise;
+          }
+        } catch {}
+      }
+    }
+    return res;
+  };
+
+  if (!options.coalesce) {
+    return runAndStore();
+  }
+
+  const existing = edgeInFlight.get(req.url);
+  if (existing) {
+    try {
+      const shared = await existing;
+      return shared.clone();
+    } catch {}
+  }
+
+  const flight = runAndStore().finally(() => {
+    edgeInFlight.delete(req.url);
+  });
+  edgeInFlight.set(req.url, flight);
+  const first = await flight;
+  return first.clone();
+}
+
 function jsonResponse(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -1426,208 +1512,348 @@ ${body}
 
 
 
-export async function handleEdgeRequest(req: Request, env: EdgeEnv = {}): Promise<Response> {
+export async function handleEdgeRequest(
+  req: Request,
+  env: EdgeEnv = {},
+  waitUntil?: (p: Promise<unknown>) => void
+): Promise<Response> {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
 
-  const url = new URL(req.url);
-  const path = url.pathname;
+  try {
+    const url = new URL(req.url);
+    const path = url.pathname;
+    const bypass = url.searchParams.has("r") || url.searchParams.get("force") === "1";
 
-  if (path === "/api/health" || path === "/api/ping" || path === "/health") {
-    return jsonResponse({
-      status: "ok",
-      platform: "cloudflare-pages",
-      healthy: true,
-      timestamp: Date.now(),
-    });
-  }
-
-  if (path === "/api/vast-ad" || path === "/api/media-preroll") {
-    return jsonResponse({ hasAd: false }, 200, { "Cache-Control": "no-cache" });
-  }
-  if (path === "/api/media-ad-stream" || path === "/api/vast-beacon") {
-    return new Response(null, { status: 204, headers: CORS_HEADERS });
-  }
-
-  if (path === "/api/player/resolve") {
-    return handlePlayerResolve(url, env);
-  }
-  if (path === "/api/custom-player/stream") {
-    return handleCustomPlayerStreamResolve(url, env.TMDB_API_KEY || FALLBACK_TMDB_KEY, { edgeMode: true });
-  }
-  if (path === "/api/custom-player/proxy") {
-    return handleCustomPlayerProxy(req, url);
-  }
-  if (path === "/api/custom-player/subtitles") {
-    return handleCustomPlayerSubtitles(url, env.TMDB_API_KEY || FALLBACK_TMDB_KEY, { edgeMode: true });
-  }
-  if (path === "/api/player/proxy") {
-    return handlePlayerProxy(req, url);
-  }
-  if (path === "/api/player/play4u" || path === "/api/play4u") {
-    return handlePlay4u(url);
-  }
-
-  if (path === "/api/ondemand/streams" || path === "/api/sports/streams" || path === "/api/ppv/streams") {
-    return handleOndemandStreams(url, env);
-  }
-  if (path === "/api/ondemand/ping" || path === "/api/sports/ping") {
-    try {
-      const r = await fetchWithTimeout(
-        "https://ondemand.st/papi/api/ping",
-        { headers: { "User-Agent": DEFAULT_UA, Accept: "application/json" } },
-        3000
-      );
-      if (r.ok) return jsonResponse(await r.json(), 200, { "Cache-Control": "public, max-age=60" });
-    } catch {}
-    return jsonResponse({ success: true, timestamp: Math.floor(Date.now() / 1000) });
-  }
-
-  if (path === "/api/ppv/vods") {
-    try {
-      const r = await fetchWithTimeout(
-        "https://api.ppv.st/api/vods",
-        { headers: { "User-Agent": DEFAULT_UA, Accept: "application/json" } },
-        4000
-      );
-      if (r.ok) return jsonResponse(await r.json(), 200, { "Cache-Control": "public, max-age=60, s-maxage=60" });
-      return jsonResponse({ error: "Failed to fetch VODs" }, r.status);
-    } catch {
-      return jsonResponse({ error: "PPV VODs unreachable" }, 502);
+    if (path === "/api/health" || path === "/api/ping" || path === "/health") {
+      return jsonResponse({
+        status: "ok",
+        platform: "cloudflare-pages",
+        healthy: true,
+        timestamp: Date.now(),
+      }, 200, { "Cache-Control": "public, max-age=10, s-maxage=15" });
     }
-  }
-  if (path.startsWith("/api/ppv/vods/")) {
-    const vodId = path.replace("/api/ppv/vods/", "");
-    try {
-      const r = await fetchWithTimeout(
-        `https://api.ppv.st/api/vods/${encodeURIComponent(vodId)}`,
-        { headers: { "User-Agent": DEFAULT_UA, Accept: "application/json" } },
-        4000
-      );
-      return jsonResponse(await r.json(), r.status);
-    } catch {
-      return jsonResponse({ error: "Failed to fetch VOD details" }, 502);
+
+    if (path === "/api/vast-ad" || path === "/api/media-preroll") {
+      return jsonResponse({ hasAd: false }, 200, { "Cache-Control": "public, max-age=60, s-maxage=300" });
     }
-  }
+    if (path === "/api/media-ad-stream" || path === "/api/vast-beacon") {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
 
-  if (path === "/api/sports-channels") {
-    const data = await fetchStaticJson(url.origin, "/data/sports_streams.json", env);
-    if (!data) return jsonResponse({ error: "Sports data not found" }, 404);
-    return jsonResponse(data, 200, { "Cache-Control": "public, max-age=60, s-maxage=60" });
-  }
-  if (path === "/api/iptv/channels") {
-    return handleIptvChannelsRequest(url);
-  }
-
-  if (path.startsWith("/api/sports-stream/")) {
-    const rawSubpath = path.replace("/api/sports-stream/", "");
-    const targetUrl = `https://streamed.pk/api/${rawSubpath}${url.search}`;
-    try {
-      const r = await fetchWithTimeout(
-        targetUrl,
-        { headers: { "User-Agent": DEFAULT_UA, Referer: "https://streamed.pk/" }, redirect: "follow" },
-        4500
+    if (path === "/api/player/resolve") {
+      return withEdgeCache(
+        req,
+        () => handlePlayerResolve(url, env),
+        { bypass, coalesce: true, waitUntil, forceCacheControl: "public, max-age=120, s-maxage=600, stale-while-revalidate=1800" }
       );
-      const ct = r.headers.get("content-type") || "application/json";
-      const body = await r.arrayBuffer();
-      if (!r.ok || (!ct.includes("image") && !ct.includes("json") && rawSubpath.startsWith("matches"))) {
-        return handleOndemandStreams(url, env);
-      }
-      return new Response(body, {
-        status: r.status,
-        headers: {
-          "Content-Type": ct,
-          "Cache-Control": "public, max-age=60",
-          ...CORS_HEADERS,
+    }
+    if (path === "/api/custom-player/stream") {
+      return withEdgeCache(
+        req,
+        () => handleCustomPlayerStreamResolve(url, env.TMDB_API_KEY || FALLBACK_TMDB_KEY, { edgeMode: true }),
+        { bypass, coalesce: true, waitUntil }
+      );
+    }
+    if (path === "/api/custom-player/proxy") {
+      return withEdgeCache(
+        req,
+        () => handleCustomPlayerProxy(req, url),
+        { bypass, coalesce: false, waitUntil }
+      );
+    }
+    if (path === "/api/custom-player/subtitles") {
+      return withEdgeCache(
+        req,
+        () => handleCustomPlayerSubtitles(url, env.TMDB_API_KEY || FALLBACK_TMDB_KEY, { edgeMode: true }),
+        { bypass, coalesce: true, waitUntil }
+      );
+    }
+    if (path === "/api/player/proxy") {
+      return handlePlayerProxy(req, url);
+    }
+    if (path === "/api/player/play4u" || path === "/api/play4u") {
+      return withEdgeCache(
+        req,
+        () => handlePlay4u(url),
+        { bypass, coalesce: true, waitUntil, forceCacheControl: "public, max-age=120, s-maxage=300, stale-while-revalidate=600" }
+      );
+    }
+
+    if (path === "/api/ondemand/streams" || path === "/api/sports/streams" || path === "/api/ppv/streams") {
+      return withEdgeCache(
+        req,
+        () => handleOndemandStreams(url, env),
+        { bypass, coalesce: true, waitUntil, forceCacheControl: "public, max-age=60, s-maxage=120, stale-while-revalidate=600" }
+      );
+    }
+    if (path === "/api/ondemand/ping" || path === "/api/sports/ping") {
+      return withEdgeCache(
+        req,
+        async () => {
+          try {
+            const r = await fetchWithTimeout(
+              "https://ondemand.st/papi/api/ping",
+              { headers: { "User-Agent": DEFAULT_UA, Accept: "application/json" } },
+              3000
+            );
+            if (r.ok) return jsonResponse(await r.json(), 200, { "Cache-Control": "public, max-age=60, s-maxage=60, stale-while-revalidate=120" });
+          } catch {}
+          return jsonResponse({ success: true, timestamp: Math.floor(Date.now() / 1000) }, 200, { "Cache-Control": "public, max-age=30, s-maxage=30" });
         },
-      });
-    } catch {
-      return jsonResponse({ error: "Stream API temporarily unavailable" }, 502);
+        { coalesce: true, waitUntil }
+      );
     }
-  }
 
-  if (path === "/api/sports-hls") {
-    return handleSportsHls(req, url);
-  }
-  if (path === "/api/clean-stream" || path === "/api/sports-embed") {
-    return handleCleanStream(req, url);
-  }
-  if (path === "/api/stream-proxy") {
-    return handleStreamProxy(req, url);
-  }
-  if (path === "/api/image-proxy") {
-    return handleImageProxy(url);
-  }
-  if (path === "/api/download-proxy") {
-    return handleDownloadProxy(url);
-  }
+    if (path === "/api/ppv/vods") {
+      return withEdgeCache(
+        req,
+        async () => {
+          try {
+            const r = await fetchWithTimeout(
+              "https://api.ppv.st/api/vods",
+              { headers: { "User-Agent": DEFAULT_UA, Accept: "application/json" } },
+              4000
+            );
+            if (r.ok) return jsonResponse(await r.json(), 200, { "Cache-Control": "public, max-age=60, s-maxage=180, stale-while-revalidate=600" });
+            return jsonResponse({ error: "Failed to fetch VODs" }, r.status);
+          } catch {
+            return jsonResponse({ error: "PPV VODs unreachable" }, 502);
+          }
+        },
+        { coalesce: true, waitUntil }
+      );
+    }
+    if (path.startsWith("/api/ppv/vods/")) {
+      const vodId = path.replace("/api/ppv/vods/", "");
+      return withEdgeCache(
+        req,
+        async () => {
+          try {
+            const r = await fetchWithTimeout(
+              `https://api.ppv.st/api/vods/${encodeURIComponent(vodId)}`,
+              { headers: { "User-Agent": DEFAULT_UA, Accept: "application/json" } },
+              4000
+            );
+            return jsonResponse(await r.json(), r.status, {
+              "Cache-Control": r.ok ? "public, max-age=120, s-maxage=300, stale-while-revalidate=600" : "no-store",
+            });
+          } catch {
+            return jsonResponse({ error: "Failed to fetch VOD details" }, 502);
+          }
+        },
+        { coalesce: true, waitUntil }
+      );
+    }
 
-  if (path.startsWith("/api/vidbolt/")) {
-    const subpath = path.replace("/api/vidbolt", "");
-    return handleVidboltProxy(req, subpath);
-  }
+    if (path === "/api/sports-channels") {
+      return withEdgeCache(
+        req,
+        async () => {
+          const data = await fetchStaticJson(url.origin, "/data/sports_streams.json", env);
+          if (!data) return jsonResponse({ error: "Sports data not found" }, 404);
+          return jsonResponse(data, 200, { "Cache-Control": "public, max-age=120, s-maxage=300, stale-while-revalidate=900" });
+        },
+        { coalesce: true, waitUntil }
+      );
+    }
+    if (path === "/api/iptv/channels") {
+      return withEdgeCache(
+        req,
+        () => handleIptvChannelsRequest(url),
+        { bypass, coalesce: true, waitUntil, forceCacheControl: "public, max-age=180, s-maxage=600, stale-while-revalidate=1800" }
+      );
+    }
 
-  if (path === "/api/rss.xml") {
-    return handleLiveRss();
-  }
-  if (path === "/api/sitemap-live.xml" || path === "/sitemap-live.xml") {
-    return handleLiveSitemap(env);
-  }
+    if (path.startsWith("/api/sports-stream/")) {
+      const rawSubpath = path.replace("/api/sports-stream/", "");
+      const targetUrl = `https://streamed.pk/api/${rawSubpath}${url.search}`;
+      return withEdgeCache(
+        req,
+        async () => {
+          try {
+            const r = await fetchWithTimeout(
+              targetUrl,
+              { headers: { "User-Agent": DEFAULT_UA, Referer: "https://streamed.pk/" }, redirect: "follow" },
+              4500
+            );
+            const ct = r.headers.get("content-type") || "application/json";
+            const body = await r.arrayBuffer();
+            if (!r.ok || (!ct.includes("image") && !ct.includes("json") && rawSubpath.startsWith("matches"))) {
+              return handleOndemandStreams(url, env);
+            }
+            return new Response(body, {
+              status: r.status,
+              headers: {
+                "Content-Type": ct,
+                "Cache-Control": "public, max-age=60, s-maxage=120, stale-while-revalidate=600",
+                ...CORS_HEADERS,
+              },
+            });
+          } catch {
+            return jsonResponse({ error: "Stream API temporarily unavailable" }, 502);
+          }
+        },
+        { coalesce: true, waitUntil }
+      );
+    }
 
-  if (path === "/js/bundle-jw.js" || path === "/js/bundle.js" || path.startsWith("/js/wasm/")) {
-    try {
+    if (path === "/api/sports-hls") {
+      return withEdgeCache(
+        req,
+        () => handleSportsHls(req, url),
+        { bypass, coalesce: true, waitUntil, forceCacheControl: "public, max-age=30, s-maxage=60, stale-while-revalidate=120" }
+      );
+    }
+    if (path === "/api/clean-stream" || path === "/api/sports-embed") {
+      return handleCleanStream(req, url);
+    }
+    if (path === "/api/stream-proxy") {
+      return handleStreamProxy(req, url);
+    }
+    if (path === "/api/image-proxy") {
+      return withEdgeCache(
+        req,
+        () => handleImageProxy(url),
+        { coalesce: false, waitUntil }
+      );
+    }
+    if (path === "/api/download-proxy") {
+      return handleDownloadProxy(url);
+    }
+
+    if (path.startsWith("/api/vidbolt/")) {
+      const subpath = path.replace("/api/vidbolt", "");
+      return handleVidboltProxy(req, subpath);
+    }
+
+    if (path === "/api/rss.xml") {
+      return withEdgeCache(
+        req,
+        () => handleLiveRss(),
+        { coalesce: true, waitUntil, forceCacheControl: "public, max-age=900, s-maxage=3600, stale-while-revalidate=86400" }
+      );
+    }
+    if (path === "/api/sitemap-live.xml" || path === "/sitemap-live.xml") {
+      return withEdgeCache(
+        req,
+        () => handleLiveSitemap(env),
+        { coalesce: true, waitUntil, forceCacheControl: "public, max-age=900, s-maxage=3600, stale-while-revalidate=86400" }
+      );
+    }
+
+    if (path === "/js/bundle-jw.js" || path === "/js/bundle.js" || path.startsWith("/js/wasm/")) {
+      return withEdgeCache(
+        req,
+        async () => {
+          try {
+            const ua = sanitizeSportsUa(req.headers.get("user-agent") || undefined);
+            const r = await fetchWithTimeout(
+              `https://taifood-blog.asia${path}`,
+              { headers: { "User-Agent": ua, Referer: "https://taifood-blog.asia/" } },
+              6500
+            );
+            if (!r.ok) return new Response("/* Not found */", { status: 404 });
+            const isWasm = path.endsWith(".wasm");
+            return new Response(await r.arrayBuffer(), {
+              status: 200,
+              headers: {
+                "Content-Type": isWasm ? "application/wasm" : (r.headers.get("content-type") || "application/javascript; charset=utf-8"),
+                "Cache-Control": "public, max-age=86400, s-maxage=604800, stale-while-revalidate=604800",
+                ...CORS_HEADERS,
+              },
+            });
+          } catch {
+            return new Response("/* Bundle proxy error */", { status: 502 });
+          }
+        },
+        { coalesce: false, waitUntil }
+      );
+    }
+
+    if (
+      path === "/js/xk7m9p2.js" ||
+      path === "/js/adgeo.js" ||
+      path === "/js/hls.min.js" ||
+      path === "/js/p2pml.min.js" ||
+      path.startsWith("/player/")
+    ) {
+      return withEdgeCache(
+        req,
+        async () => {
+          const ua = sanitizeSportsUa(req.headers.get("user-agent") || undefined);
+          for (const originHost of ["https://ondemand.st", "https://damitv.st"]) {
+            try {
+              const r = await fetchWithTimeout(
+                `${originHost}${path}${url.search}`,
+                { headers: { "User-Agent": ua, Referer: `${originHost}/`, Origin: originHost } },
+                7500
+              );
+              if (r.ok) {
+                const buf = await r.arrayBuffer();
+                return new Response(buf, {
+                  status: r.status,
+                  headers: {
+                    "Content-Type": r.headers.get("content-type") || "application/javascript",
+                    "Cache-Control": "public, max-age=86400, s-maxage=604800, stale-while-revalidate=604800",
+                    ...CORS_HEADERS,
+                  },
+                });
+              }
+            } catch {}
+          }
+          return new Response("/* Player asset unavailable */", { status: 502 });
+        },
+        { coalesce: false, waitUntil }
+      );
+    }
+
+    if (path.startsWith("/papi/")) {
       const ua = sanitizeSportsUa(req.headers.get("user-agent") || undefined);
-      const r = await fetchWithTimeout(
-        `https://taifood-blog.asia${path}`,
-        { headers: { "User-Agent": ua, Referer: "https://taifood-blog.asia/" } },
-        6500
-      );
-      if (!r.ok) return new Response("/* Not found */", { status: 404 });
-      const isWasm = path.endsWith(".wasm");
-      return new Response(await r.arrayBuffer(), {
-        status: 200,
-        headers: {
-          "Content-Type": isWasm ? "application/wasm" : (r.headers.get("content-type") || "application/javascript; charset=utf-8"),
-          "Cache-Control": "public, max-age=86400",
-          ...CORS_HEADERS,
-        },
-      });
-    } catch {
-      return new Response("/* Bundle proxy error */", { status: 502 });
-    }
-  }
-
-  if (
-    path === "/js/xk7m9p2.js" ||
-    path === "/js/adgeo.js" ||
-    path === "/js/hls.min.js" ||
-    path === "/js/p2pml.min.js" ||
-    path.startsWith("/player/")
-  ) {
-    const ua = sanitizeSportsUa(req.headers.get("user-agent") || undefined);
-    for (const originHost of ["https://ondemand.st", "https://damitv.st"]) {
-      try {
-        const r = await fetchWithTimeout(
-          `${originHost}${path}${url.search}`,
-          { headers: { "User-Agent": ua, Referer: `${originHost}/`, Origin: originHost } },
-          7500
-        );
-        if (r.ok) {
-          const buf = await r.arrayBuffer();
-          return new Response(buf, {
-            status: r.status,
-            headers: {
-              "Content-Type": r.headers.get("content-type") || "application/javascript",
-              "Cache-Control": "public, max-age=86400",
-              ...CORS_HEADERS,
+      const hasBody = req.method !== "GET" && req.method !== "HEAD";
+      const reqBody = hasBody ? await req.arrayBuffer().catch(() => undefined) : undefined;
+      const contentType = req.headers.get("content-type");
+      for (const originHost of ["https://ondemand.st", "https://damitv.st"]) {
+        try {
+          const headers: Record<string, string> = {
+            "User-Agent": ua,
+            Referer: `${originHost}/`,
+            Origin: originHost,
+            Accept: req.headers.get("accept") || "*/*",
+          };
+          if (contentType) headers["Content-Type"] = contentType;
+          const r = await fetchWithTimeout(
+            `${originHost}${path}${url.search}`,
+            {
+              method: req.method,
+              headers,
+              body: reqBody,
             },
-          });
-        }
-      } catch {}
+            7500
+          );
+          if (r.status !== 404 && r.status !== 502 && r.status !== 503) {
+            const buf = await r.arrayBuffer();
+            return new Response(buf, {
+              status: r.status,
+              headers: {
+                "Content-Type": r.headers.get("content-type") || "application/json; charset=utf-8",
+                "Cache-Control": "no-store",
+                ...CORS_HEADERS,
+              },
+            });
+          }
+        } catch {}
+      }
+      return jsonResponse({ error: "Sports API unavailable" }, 502);
     }
-    return new Response("/* Player asset unavailable */", { status: 502 });
-  }
 
-  return jsonResponse({ error: "API route not found", path }, 404);
+    return jsonResponse({ error: "API route not found", path }, 404);
+  } catch {
+    return jsonResponse(
+      { ok: false, error: "Service temporarily busy. Please retry shortly." },
+      503,
+      { "Retry-After": "2", "Cache-Control": "no-store" }
+    );
+  }
 }

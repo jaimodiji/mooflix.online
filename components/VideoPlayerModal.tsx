@@ -165,19 +165,26 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
       try {
         failedServersRef.current.add(failedServer);
-        setLoading(false);
-        // Never auto-switch servers. Keep user on the chosen server and let them switch manually.
-        if (failedServer !== '1') {
-          setServerError(
-            fallbackError ||
-              `${SERVERS.find((s) => s.id === failedServer)?.name || 'This server'} is unavailable for this title. Please switch to another server.`
-          );
+        const nextCandidate = SERVERS.find((s) => !failedServersRef.current.has(s.id));
+        if (nextCandidate) {
+          setServerError(null);
+          setLoading(true);
+          setSeason(syncedPositionRef.current.season);
+          setEpisode(syncedPositionRef.current.episode);
+          setCurrentServer(nextCandidate.id);
+          setIframeKey((k) => k + 1);
+          triggerSwitchNotice(`Switched to ${nextCandidate.name}`);
+          return;
         }
+        setLoading(false);
+        setServerError(
+          fallbackError || 'Stream is temporarily busy for this title. Please retry or pick another server.'
+        );
       } finally {
         failoverBusyRef.current = false;
       }
     },
-    []
+    [triggerSwitchNotice]
   );
 
   // Mark player active state while video modal is open
@@ -607,10 +614,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             <div className="flex flex-col items-center justify-center h-full text-neutral-300 gap-4 p-6 text-center">
               <div className="max-w-md space-y-2 rounded-2xl bg-[#101018]/90 p-5 sm:p-6 backdrop-blur-2xl shadow-2xl">
                 <p className="text-sm sm:text-base font-semibold text-white">
-                  {serverError || `${activeServerInfo.name} is unavailable for this title`}
+                  {serverError || `Stream is temporarily busy`}
                 </p>
                 <p className="text-xs sm:text-sm text-white/70">
-                  Please switch to Server 1, Server 2, or Server 3 to continue watching.
+                  Please retry or switch to Server 1, Server 2, or Server 3 to continue watching.
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
                   {SERVERS.filter((s) => s.id !== currentServer).map((srv) => (

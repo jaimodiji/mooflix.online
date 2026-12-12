@@ -350,12 +350,23 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
     setStreamTimedOut(true);
   }, [streams, selectedStreamIndex]);
 
-  // Watchdog only for external iframe backup servers (CustomHlsPlayer handles its own playback & recovery)
+  // Watchdog only for external iframe backup servers (more patient on slow networks)
   useEffect(() => {
     if (!loading || isDirectHls || resolvingList || streams.length === 0) return;
+    const conn = (navigator as any)?.connection || (navigator as any)?.mozConnection || (navigator as any)?.webkitConnection;
+    const et = String(conn?.effectiveType || '').toLowerCase();
+    const dl = Number(conn?.downlink || 0);
+    const rt = Number(conn?.rtt || 0);
+    const isSlowNet =
+      Boolean(conn?.saveData) ||
+      et === 'slow-2g' ||
+      et === '2g' ||
+      et === '3g' ||
+      (dl > 0 && dl < 1.8) ||
+      rt >= 250;
     const timeoutId = setTimeout(() => {
       advanceToNextServer();
-    }, 14000);
+    }, isSlowNet ? 24000 : 14000);
     return () => clearTimeout(timeoutId);
   }, [loading, isDirectHls, resolvingList, streams.length, selectedStreamIndex, iframeKey, bypassProxy, advanceToNextServer]);
 
@@ -662,6 +673,35 @@ export const SportStreamModal: React.FC<SportStreamModalProps> = ({
                   display: 'block',
                 }}
                 onLoad={() => {
+                  try {
+                    const iframe = iframeRef.current;
+                    const doc = iframe?.contentDocument;
+                    const href = iframe?.contentWindow?.location?.href || '';
+                    if (doc && href && href !== 'about:blank') {
+                      const title = (doc.title || '').toLowerCase();
+                      const isHomeFallback = Boolean(
+                        doc.querySelector('[data-mooflix-player="true"]') ||
+                        (doc.getElementById('root') &&
+                          (title.includes('mooflix') ||
+                            doc.querySelector(
+                              'meta[name="application-name"][content*="mooflix" i], meta[property="og:site_name"][content*="mooflix" i], script[src*="/assets/index-"]'
+                            )))
+                      );
+                      if (isHomeFallback) {
+                        if (shouldCleanProxy && !bypassProxy) {
+                          setBypassProxy(true);
+                          setLoading(true);
+                          setStreamTimedOut(false);
+                          setIframeKey((k) => k + 1);
+                          return;
+                        }
+                        advanceToNextServer();
+                        return;
+                      }
+                    }
+                  } catch {
+                    // Cross-origin iframe means an external player loaded normally
+                  }
                   setLoading(false);
                   setStreamTimedOut(false);
                 }}

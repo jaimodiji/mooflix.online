@@ -1,4 +1,4 @@
-import { handleEdgeRequest, type EdgeEnv } from "../../server/edgeApiHandler";
+import { CORS_HEADERS, handleEdgeRequest, type EdgeEnv } from "../../server/edgeApiHandler";
 
 const PROXIED_JS_FILES = new Set([
   "/js/bundle.js",
@@ -13,10 +13,18 @@ export const onRequest = async (context: {
   request: Request;
   env: EdgeEnv;
   next: () => Promise<Response>;
+  waitUntil?: (p: Promise<unknown>) => void;
 }): Promise<Response> => {
   const url = new URL(context.request.url);
   if (PROXIED_JS_FILES.has(url.pathname) || url.pathname.startsWith("/js/wasm/")) {
-    return handleEdgeRequest(context.request, context.env);
+    try {
+      return await handleEdgeRequest(context.request, context.env, context.waitUntil);
+    } catch {
+      return new Response("/* Asset temporarily busy */", {
+        status: 503,
+        headers: { "Retry-After": "2", "Cache-Control": "no-store", ...CORS_HEADERS },
+      });
+    }
   }
   return context.next();
 };
